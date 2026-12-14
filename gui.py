@@ -121,14 +121,15 @@ class ExtractorGUI(tk.Tk):
             self.ca_var.set(path)
 
     def _make_client(self) -> MapGenieClient:
+        transport = self.transport_var.get().strip() or "auto"
         if self.insecure_var.get():
-            return MapGenieClient(verify=False)
+            return MapGenieClient(verify=False, transport=transport)
         if ca := self.ca_var.get().strip():
             path = Path(ca).expanduser().resolve()
             if not path.is_file():
                 raise MapGenieError(f"CA bundle not found: {path}")
-            return MapGenieClient(verify=str(path))
-        return MapGenieClient()
+            return MapGenieClient(verify=str(path), transport=transport)
+        return MapGenieClient(transport=transport)
 
     def _common(self):
         zoom = self.zoom_var.get().strip().lower()

@@ -29,7 +29,7 @@ Useful GUI controls:
 - **Open output folder when done**: enabled by default, uncheck to keep Explorer/Finder/File Manager closed.
 - **Workers / Delay / Retries**: tune download concurrency and pacing.
 - **Max zoom**: `auto` uses the highest downloadable level; a number caps preflight/download at that zoom and still falls back lower if needed.
-- **Transport**: `auto`, `chrome`, or `requests`. `auto` uses Chrome impersonation for branded sites and Requests for canonical MapGenie pages.
+- **Transport**: `auto`, `chrome`, or `requests`, applied to page/API discovery and tile downloads. During discovery, `auto` tries Requests first and retries with Chrome impersonation if discovery fails. For tile downloads, `auto` uses Chrome impersonation for branded sites and Requests for canonical MapGenie pages.
 - **Custom CA bundle**: use an IT-provided PEM certificate bundle if corporate HTTPS inspection is not trusted automatically.
 - **Disable HTTPS verification**: diagnostic last resort only.
 
@@ -152,7 +152,7 @@ The extractor distinguishes that storage-level `AccessDenied` response from a ge
 - treat sparse storage-level `AccessDenied` holes inside an already proven zoom as transparent/missing tiles instead of rate limiting;
 - avoid silently downgrading on ordinary 401/403/429/5xx failures.
 
-Branded frontends default to the `chrome` transport via `curl_cffi`, including browser-like TLS/HTTP2 behavior and the required CORS origin/referer context. Canonical `mapgenie.io` pages default to Requests.
+Tile downloads from branded frontends default to the `chrome` transport via `curl_cffi`, including browser-like TLS/HTTP2 behavior and the required CORS origin/referer context. Canonical `mapgenie.io` tile downloads default to Requests. Page/API discovery tries Requests first in `auto` mode and retries once with Chrome if it cannot resolve the configuration. Selecting `chrome` or `requests` explicitly uses that transport for both discovery and tiles.
 
 # output
 
@@ -186,6 +186,20 @@ If the browser works but Python reports `CERTIFICATE_VERIFY_FAILED` or a self-si
 
 On Windows the extractor uses the native trust roots where possible. Check the active setting with `--tls-status`. If necessary, pass an
 IT-provided PEM file with `--ca-bundle`. Use `--insecure` only as a temporary diagnostic because it disables server-certificate verification.
+
+## Configuration not found on some networks
+
+`Could not find MapGenie tile-set configuration` means that neither the page nor the public API provided configuration the extractor could use. It does not mean a corporate certificate is required. A server can return a bot check, consent/login page, redirect or other unexpected content, sometimes with HTTP 200. The page format may also have changed. Corporate proxies can change the outbound IP and, when they inspect HTTPS, the TLS fingerprint seen by the site; consequently, the same code can receive different responses on corporate and home connections.
+
+Previously, discovery always used Requests, even when `chrome` was selected, and games-API errors were hidden. Discovery now honors the transport setting, retains API errors, and reports HTTP status, final URL, content type, size and HTML title where available. Automatic discovery retries with `curl_cffi`'s Chrome transport if the Requests attempt fails, keeping certificate verification and Requests' proxy/CA selection.
+
+Update the source and dependencies (`setup_windows.bat` on Windows), then use **Transport = auto** or test Chrome explicitly:
+
+```bash
+python map_extractor.py "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --inspect --transport chrome --tls-status
+```
+
+If it still fails, include the complete diagnostics and check whether the same URL opens normally in a browser on the affected machine. Chrome impersonation does not execute JavaScript or solve interactive challenges, so it cannot guarantee access when a server requires them. Disabling certificate verification does not fix an unexpected HTML/API response. Existing packaged EXEs must be rebuilt to include this source fix and `curl_cffi`; installing dependencies beside an old EXE does not update it.
 
 ## Large-map memory behavior
 

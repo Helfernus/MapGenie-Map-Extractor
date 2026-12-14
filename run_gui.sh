@@ -1,3 +1,7 @@
 #!/usr/bin/env sh
+set -eu
 cd "$(dirname "$0")"
-python3 gui.py
+if [ -x .venv/bin/python ]; then
+exec .venv/bin/python gui.py "$@"
+fi
+exec python3 gui.py "$@"

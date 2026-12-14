@@ -196,7 +196,13 @@ def _clean_host(value: object) -> str:
 
 
 class MapGenieClient:
-    def __init__(self, timeout: int = 30, verify: bool | str | None = None):
+    def __init__(self, timeout: int = 30, verify: bool | str | None = None, transport: str = "auto"):
+        if transport not in {"auto", "requests", "chrome"}:
+            raise MapGenieError(f"Unknown HTTP transport: {transport!r}")
+        self.transport = transport
+        self.discovery_transport = "requests" if transport == "auto" else transport
+        self._chrome_session = None
+        self._chrome_verify: bool | str | None = None
         self.timeout = timeout
         self.verify: bool | str = DEFAULT_TLS_VERIFY if verify is None else verify
         self.session = requests.Session()
@@ -220,8 +226,36 @@ class MapGenieClient:
         return f"TLS trust: Requests/certifi only{detail}"
 
     def _get(self, url: str, ** kwargs):
+        timeout = kwargs.pop("timeout", self.timeout)
         try:
-            return self.session.get(url, timeout=kwargs.pop("timeout", self.timeout), ** kwargs)
+            if self.discovery_transport == "chrome":
+                if not CURL_CFFI_AVAILABLE:
+                    raise MapGenieError(
+                        "Chrome discovery requires curl_cffi. Run setup_windows.bat or "
+                        "python -m pip install -U -r requirements.txt. For a packaged EXE, "
+                        "use a build that includes curl_cffi."
+                        + (f" Import error: {CURL_CFFI_IMPORT_ERROR}" if CURL_CFFI_IMPORT_ERROR else "")
+                    )
+                # Keep Requests' CA/proxy selection, including Windows proxies and NO_PROXY.
+                settings = self.session.merge_environment_settings(url, {}, False, self.verify, None)
+                effective_verify = settings["verify"]
+                if self._chrome_session is None or self._chrome_verify != effective_verify:
+                    if self._chrome_session is not None:
+                        self._chrome_session.close()
+                    curl_verify, options = _curl_verify_settings(effective_verify)
+                    self._chrome_session = curl_requests.Session(
+                        impersonate="chrome", default_headers=True,
+                        headers={"Accept-Language": "en-US,en;q=0.9"},
+                        verify=curl_verify, curl_options=options, trust_env=False,
+                    )
+                    self._chrome_verify = effective_verify
+                proxy = requests.utils.select_proxy(url, settings["proxies"]) or ""
+                response = self._chrome_session.get(url, timeout=timeout, proxy=proxy, **kwargs)
+            else:
+                response = self.session.get(url, timeout=timeout, **kwargs)
+            if response.status_code >= 400:
+                raise MapGenieError(f"Discovery request failed: {self._response_summary(response)}")
+            return response
         except requests.exceptions. SSLError as exc:
             mode = (
                 "certificate verification is disabled"
@@ -234,7 +268,20 @@ class MapGenieClient:
                 f"TLS certificate verification failed while connecting to {url}.\n{mode}.\n"
                 "Use the Windows/system trust store, --ca-bundle <file.pem>, or --insecure only as a last resort."
             ) from exc
+        except _TILE_REQUEST_EXCEPTIONS as exc:
+            raise MapGenieError(f"{self.discovery_transport} discovery request to {url} failed: {exc}") from exc
 
+    @staticmethod
+    def _response_summary(response: Any) -> str:
+        title_match = re.search(r"<title\b[^>]*>(.*?)</title>", response.text, re.I | re.S)
+        title = re.sub(r"\s+", " ", title_match.group(1)).strip()[:160] if title_match else ""
+        summary = (
+            f"HTTP {response.status_code}; URL={response.url}; "
+            f"content-type={response.headers.get('content-type', 'unknown')}; "
+            f"bytes={len(response.content)}"
+        )
+        return summary + (f"; title={title!r}" if title else "")
+    
     @staticmethod
     def source_host(url: str) -> str:
         parsed = urlparse(url.strip())
@@ -309,11 +356,14 @@ class MapGenieClient:
             return self._games_cache
         response = self._get(f"{DEFAULT_API_BASE_URL}/games")
         response.raise_for_status()
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise MapGenieError(f"Games API did not return JSON: {self._response_summary(response)}") from exc
         if isinstance(data, dict):
             data = next((data[k] for k in ("data", "games", "results") if isinstance(data.get(k), list)), data)
         if not isinstance(data, list):
-            raise MapGenieError("Unexpected response from MapGenie games API")
+            raise MapGenieError(f"Unexpected response from MapGenie games API: {self._response_summary(response)}")
         self ._games_cache = [g for g in data if isinstance(g, dict)]
         return self._games_cache
 
@@ -330,7 +380,10 @@ class MapGenieClient:
         try:
             response = self._get(endpoint)
             response.raise_for_status()
-            data = response.json()
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise MapGenieError(f"Full API did not return JSON: {self._response_summary(response)}") from exc
             if not isinstance(data, dict) and diagnostics is not None:
                 diagnostics.append(f"{kind} full API returned {type(data).__name__}, expected an object")
             return data if isinstance(data, dict) else None
@@ -347,10 +400,15 @@ class MapGenieClient:
 
     _normalise_domain = staticmethod(_clean_host)
 
-    def find_game(self, game_slug: str, map_slug: str | None = None, source_host: str | None = None) -> dict | None:
+    def find_game(
+        self, game_slug: str, map_slug: str | None = None, source_host: str | None = None,
+        diagnostics: list[str] | None = None,
+    ) -> dict | None:
         try:
             games = self.fetch_games()
-        except (requests.RequestException, ValueError, MapGenieError):
+        except (requests.RequestException, ValueError, MapGenieError) as exc:
+            if diagnostics is not None:
+                diagnostics.append(f"Games API lookup failed: {exc}")
             return None
 
         def has_map(game: dict) -> bool:
@@ -514,22 +572,47 @@ class MapGenieClient:
         )
 
     def inspect_map(self, url: str) -> MapInfo:
+        # Validate before attempting either transport.
+        self.source_host(url)
+        try:
+            return self._inspect_map(url)
+        except (MapGenieError, requests.RequestException, ValueError) as first_error:
+            if self.transport != "auto" or self.discovery_transport == "chrome":
+                raise
+            self.discovery_transport = "chrome"
+            self._games_cache = None
+            try:
+                return self._inspect_map(url)
+            except (MapGenieError, requests.RequestException, ValueError) as second_error:
+                raise MapGenieError(
+                    f"Map discovery failed with both HTTP transports.\n"
+                    f"Requests: {first_error}\nChrome: {second_error}\n"
+                    "Check the response status, final URL and page title above for a block, "
+                    "login/consent page or changed page format. Open the map in a browser on "
+                    "the affected machine and include these diagnostics when reporting the issue."
+                ) from second_error
+
+    def _inspect_map(self, url: str) -> MapInfo:
         game_hint, map_hint = self.parse_map_url(url)
         source_host = self.source_host(url)
         canonical = _clean_host(source_host) == "mapgenie.io" and "/maps/" in urlparse(url).path
-        response = self._get(url)
-        response.raise_for_status()
+        diagnostics: list[str] = []
+        map_data = None
         try:
-            extracted = self._extract_named_json(response.text, "window.mapData")
-            map_data = extracted if isinstance(extracted, dict) else None
-        except MapGenieError:
-            map_data = None
+            response = self._get(url)
+            response.raise_for_status()
+            try:
+                extracted = self._extract_named_json(response.text, "window.mapData")
+                map_data = extracted if isinstance(extracted, dict) else None
+            except MapGenieError as exc:
+                diagnostics.append(f"{exc}; {self._response_summary(response)}")
+        except (MapGenieError, requests.RequestException) as exc:
+            diagnostics.append(f"Map page request failed: {exc}")
 
         embedded = map_data.get("map") if isinstance(map_data, dict) and isinstance(map_data.get("map"), dict) else {}
         embedded_id = _int_or_none(embedded.get("id"))
         map_slug_hint = embedded.get("slug") or map_hint
-        diagnostics: list[str] = []
-        game = self.find_game(game_hint, map_slug_hint, source_host)
+        game = self.find_game(game_hint, map_slug_hint, source_host, diagnostics)
         game_full = (
             self._fetch_full("games", game["id"], diagnostics)
             if game and game.get("id") is not None
@@ -617,7 +700,7 @@ class MapGenieClient:
             return self ._dedupe_urls([map_url]+[f"https://mapgenie.io/{game_slug}/maps/{m['slug']}" for m in maps])
         try:
             return self._discover_map_urls_from_page(map_url)
-        except requests.RequestException:
+        except (requests.RequestException, MapGenieError):
             return [map_url]
         
 
@@ -1228,7 +1311,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--concurrency", type=int, default=4, help="Concurrent tile workers (default: 4)")
     p.add_argument("--request-delay", type=float, default=0.12, help="Global delay between requests (default: 0.12s)")
     p.add_argument("--retries", type=int, default=5, help="Attempts per tile (default: 5)")
-    p.add_argument("--transport", choices=("auto", "chrome", "requests"), default="auto", help="Tile HTTP transport")
+    p.add_argument("--transport", choices=("auto", "chrome", "requests"), default="auto", help="Page/API and tile HTTP transport; auto retries failed discovery with Chrome")
     p.add_argument("--probe-tile", metavar="TILESET,Z,X,Y", help="Fetch one tile and print diagnostics")
     tls = p.add_mutually_exclusive_group()
     tls.add_argument("--ca-bundle", help="PEM CA bundle for HTTPS")
@@ -1246,7 +1329,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: CA bundle not found: {path}", file=sys.stderr)
             return 2
         verify = str(path)
-    client = MapGenieClient(verify=verify)
+    client = MapGenieClient(verify=verify, transport=args.transport)
     if args.tls_status:
         effective = "DISABLED (--insecure)" if client.verify is False else client.verify
         print(f"{client.tls_status()} | effective verify={effective}")
