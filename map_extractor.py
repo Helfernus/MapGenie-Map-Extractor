@@ -58,7 +58,7 @@ def _build_windows_system_ca_bundle() -> Path | None:
 
 
 if not SYSTEM_TRUST_ENABLED:
-    TEMP_CA_BUNDLE = _build_windows_system_ca_bundle()
+    _TEMP_CA_BUNDLE = _build_windows_system_ca_bundle()
     if _TEMP_CA_BUNDLE:
         SYSTEM_TRUST_ENABLED = True
         SYSTEM_TRUST_BACKEND = "Windows ROOT/CA + certifi"
@@ -258,9 +258,12 @@ class MapGenieClient:
 
     @classmethod
     def _extract_named_json(cls, html: str, variable_name: str) -> dict | list:
-        patterns = [rf"{re.escape(variable_name)}\s *= "]
+        patterns = [rf"{re.escape(variable_name)}\s*=\s*"]
         if variable_name == "window.mapData":
-            patterns += [r"window\[['\"]mapData['\"]\]\s *= ", r"( ?: const|let|var)\s+mapData\s *= "]
+            patterns += [
+                r"window\[['\"]mapData['\"]\]\s*=\s*",
+                r"(?:const|let|var)\s+mapData\s*=\s*",
+            ]
         for pattern in patterns:
             if match := re.search(pattern, html):
                 return cls ._extract_assigned_json(html, match.group(0))
@@ -320,13 +323,20 @@ class MapGenieClient:
         ta, tb = tokens(a), tokens(b)
         return len(ta & tb), -len(ta ^ tb)
 
-    def _fetch_full(self, kind: str, item_id: int | str) -> dict | None:
+    def _fetch_full(
+        self, kind: str, item_id: int | str, diagnostics: list[str] | None = None
+    ) -> dict | None:
+        endpoint = f"{DEFAULT_API_BASE_URL}/{kind}/{item_id}/full"
         try:
-            response = self ._get(f"{DEFAULT_API_BASE_URL}/{kind}/{item_id}/full")
+            response = self._get(endpoint)
             response.raise_for_status()
             data = response.json()
+            if not isinstance(data, dict) and diagnostics is not None:
+                diagnostics.append(f"{kind} full API returned {type(data).__name__}, expected an object")
             return data if isinstance(data, dict) else None
-        except (requests.RequestException, ValueError, MapGenieError):
+        except (requests.RequestException, ValueError, MapGenieError) as exc:
+            if diagnostics is not None:
+                diagnostics.append(f"{kind} full API {endpoint} failed: {exc}")
             return None
 
     def fetch_game_full(self, game_id: int | str) -> dict | None:
@@ -449,7 +459,7 @@ class MapGenieClient:
         parts = [p for p in (urlparse(clean).path if "://" in clean else clean.split("?", 1)[0]).split("/") if p]
         if parts and parts[0].lower() == "games":
             parts.pop(0)
-        if len(parts) < 2 or any("{" in p or "}"in p for p in parts[:2]):
+        if len(parts) < 2 or any("{" in p or "}" in p for p in parts[:2]):
             return None, None
         return parts[0], parts[1]
 
@@ -518,24 +528,44 @@ class MapGenieClient:
         embedded = map_data.get("map") if isinstance(map_data, dict) and isinstance(map_data.get("map"), dict) else {}
         embedded_id = _int_or_none(embedded.get("id"))
         map_slug_hint = embedded.get("slug") or map_hint
+        diagnostics: list[str] = []
         game = self.find_game(game_hint, map_slug_hint, source_host)
-        game_full = self.fetch_game_full(game["id"]) if game and game.get("id") is not None else None
+        game_full = (
+            self._fetch_full("games", game["id"], diagnostics)
+            if game and game.get("id") is not None
+            else None
+        )
         effective_game = game_full or game
         candidate = self._map_candidate(effective_game, map_slug_hint, embedded_id)
         if candidate is None and game_full:
             candidate = self ._map_candidate(game, map_slug_hint, embedded_id)
 
-        rows, config = self ._find_tile_sets_payload(map_data) if map_data else ([], {})
+        rows, config = self._find_tile_sets_payload(map_data) if map_data else ([], {})
+        if map_data and not rows:
+            diagnostics.append("page mapData was found, but no recognized tile sets were present")
+        elif map_data is None:
+            diagnostics.append("page did not contain a recognized window.mapData JSON assignment")
         api_map = None
         if not rows:
             api_id = embedded_id if embedded_id is not None else _int_or_none((candidate or {}).get("id"))
-            if api_id is not None and (api_map := self.fetch_map_full(api_id)):
+            if api_id is not None:
+                api_map = self._fetch_full("maps", api_id, diagnostics)
+            else:
+                diagnostics.append("could not resolve a map ID for the maps full API fallback")
+            if api_map:
                 rows, config = self ._find_tile_sets_payload(api_map)
         if not rows and effective_game:
             rows, config = self ._find_tile_sets_payload(effective_game)
+            if not rows:
+                diagnostics.append("game full API/data response contained no recognized tile sets")
+        elif not rows and game is None:
+            diagnostics.append("game lookup returned no match; the games API may be unavailable or changed")
         if not rows:
-            hint ="" if canonical else f" Branded-domain game lookup was {'successful' if game else 'unsuccessful'}."
-            raise MapGenieError("Could not find MapGenie tile-set configuration in the page or public full-map API." + hint)
+            detail = "\n  - ".join(diagnostics)
+            raise MapGenieError(
+                "Could not find MapGenie tile-set configuration in the page or public full-map API."
+                + (f"\nDiagnostics:\n  - {detail}" if detail else "")
+            )
 
         first_pattern = next((p for raw in rows if (p := self._tile_pattern(raw))), None)
         pattern_game, pattern_map = self._infer_pattern_slugs(first_pattern) if first_pattern else (None, None)
@@ -565,11 +595,11 @@ class MapGenieClient:
         return list(dict. fromkeys(u for u in cleaned if u))
 
     def _discover_map_urls_from_page(self, map_url: str) -> list[str]:
-        game_slug, _= self.parse_map_url(map_url)
+        game_slug, _ = self.parse_map_url(map_url)
         response = self ._get(map_url)
         response.raise_for_status()
         pattern = re.compile(
-            rf"( ?: https ?: //( ?: www\.)?mapgenie\.io)?/{re.escape(game_slug)}/maps/([a-zA-Z0-9_-]+)", re.I
+            rf"(?:(?:https?://)?(?:www\.)?mapgenie\.io)?/{re.escape(game_slug)}/maps/([a-zA-Z0-9_-]+)", re.I
         )
         urls = [map_url] + [
             f"https://mapgenie.io/{game_slug}/maps/{m.group(1)}"
@@ -626,7 +656,7 @@ def _browser_origin(source_url: str) -> str:
 
 def _is_mapgenie_host(hostname: str) -> bool:
     host = hostname. lower(). strip(".")
-    return host == "mapgenie. io" or host.endswith(".mapgenie.io")
+    return host == "mapgenie.io" or host.endswith(".mapgenie.io")
 
 
 def _resolve_tile_transport(source_url: str, requested: str = "auto") -> str:

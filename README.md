@@ -20,7 +20,7 @@ Downloads MapGenie-backed raster tiles at each layer's **highest actually downlo
 3. Leave **Max zoom = auto** for highest available detail, or enter a cap such as `6`.
 4. Leave **Transport = auto** unless diagnosing a problem.
 5. Click **Analyze** to inspect layers, bounds, advertised zoom, and highest downloadable zoom.
-6. Click **Download + Stitche** to cache tiles and build the PNGs. Completion shows elapsed time and, by default, opens the output folder.
+6. Click **Download + Stitch** to cache tiles and build the PNGs. Completion shows elapsed time and, by default, opens the output folder.
 
 Useful GUI controls:
 
@@ -118,7 +118,7 @@ python map_extractor.py "https://rdr2map.com/" --zoom 6 --output ./output
 
 Do **not** use `--all-maps` for `rdr2map.com`; branded sites do not share one sibling-page URL convention. Every tile set exposed by the supplied page is already processed.
 
-### macoS / Linux
+### macOS / Linux
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -185,7 +185,7 @@ Existing non-empty cached tiles are reused on later runs, so interrupted jobs ca
 If the browser works but Python reports `CERTIFICATE_VERIFY_FAILED` or a self-signed certificate in the chain, an HTTPS-inspection proxy may be presenting an organization-specific CA.
 
 On Windows the extractor uses the native trust roots where possible. Check the active setting with `--tls-status`. If necessary, pass an
-IT-provided PEM file with `--ca-bundle`. Use `-- insecure` only as a temporary diagnostic because it disables server-certificate verification.
+IT-provided PEM file with `--ca-bundle`. Use `--insecure` only as a temporary diagnostic because it disables server-certificate verification.
 
 ## Large-map memory behavior
 
