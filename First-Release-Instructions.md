@@ -1,846 +1,114 @@
-# Release Creation Instructions
+# Windows release guide
 
-This document describes the recommended release pipeline for **MapGenie Map Extractor**.
+This guide builds and validates a Windows package from the current source. It does not publish anything automatically. Existing v1.0 files in `release/` are historical artifacts and do not include subsequent source fixes.
 
-The goal is to produce a reproducible Windows release containing the GUI and CLI builds, validate the frozen executables, optionally create an installer and sign the binaries, and then publish the artifacts as a GitHub Release.
+## 1. Prepare a release version and isolated environment
 
-> This guide does **not** publish a release automatically. Run each step manually and verify the outputs before proceeding.
+Review `git status` and the source changes first. Before publishing a new version, update `APP_VERSION` in `map_extractor.py`; use that same value in the release title, tag and archive name. Do not overwrite the historical v1.0 artifacts with different code.
 
----
-
-## 1. Recommended Release Flow
-
-```text
-Source
-  ↓
-Bump application version
-  ↓
-Clean Python 3.14 build environment
-  ↓
-Install runtime + build dependencies
-  ↓
-Run regression tests
-  ↓
-Build GUI and CLI with PyInstaller
-  ↓
-Test frozen executables
-  ├─ GTA III analysis
-  ├─ RDR2 known-good tile probe
-  └─ Low-zoom extraction + stitching
-  ↓
-Test on a clean Windows machine / Windows Sandbox
-  ↓
-Create portable ZIP
-  ↓
-Generate SHA-256 checksum
-  ↓
-Optional: create Inno Setup installer
-  ↓
-Optional: code-sign executables and installer
-  ↓
-Create Git tag
-  ↓
-Publish GitHub Release
-```
-
----
-
-# 2. Prerequisites
-
-Recommended build environment:
-
-- Windows 10/11 x64
-- Python 3.14 x64
-- Git
-- PowerShell
-- PyInstaller
-- Project runtime dependencies from `requirements.txt`
-
-Optional:
-
-- Inno Setup – for a Windows installer
-- Windows SDK / SignTool – for code signing
-- A trusted code-signing certificate or managed signing service
-
-PyInstaller builds are platform-specific. Build the Windows release on Windows.
-
----
-
-# 3. Prepare the Source Tree
-
-Start from a clean working tree.
-
-```powershell
-git status
-```
-
-Review any uncommitted changes before continuing.
-
-The application version should be defined in the extractor source, for example:
-
-```python
-APP_VERSION = "1.0"
-```
-
-Before a new release, update it:
-
-```python
-APP_VERSION = "1.1"
-```
-
-Verify it:
-
-```powershell
-python map_extractor.py --version
-```
-
-The following should all use the same version:
-
-```text
-APP_VERSION
-Git tag
-Release title
-ZIP filename
-Installer filename
-```
-
-Recommended Git tag format:
-
-```text
-v1.1
-```
-
----
-
-# 4. Create a Clean Build Environment
-
-Do not create official builds from a general-purpose development environment.
-
-From the repository root:
+Use a supported Python version (3.11+; test Python 3.14 for the current Windows build). In PowerShell, from the repository root:
 
 ```powershell
 py -3.14 -m venv .venv-build
+.\.venv-build\Scripts\python.exe -m pip install -r requirements-dev.txt pyinstaller
+.\.venv-build\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv-build\Scripts\python.exe -m coverage run -m unittest discover -s tests
+.\.venv-build\Scripts\python.exe -m coverage report -m
+.\.venv-build\Scripts\python.exe map_extractor.py --version
 ```
 
-Activate it:
+Stop if installation or tests fail. The runtime dependency ranges are not a lockfile; retain the exact build environment alongside the package for reproducibility:
 
 ```powershell
-.\.venv-build\Scripts\Activate.ps1
+.\.venv-build\Scripts\python.exe -m pip freeze | Set-Content -Encoding utf8 build-requirements.txt
 ```
 
-Upgrade pip:
+## 2. Validate source against the live service
+
+Offline tests exercise behavior with controlled responses. They cannot establish current MapGenie/CDN availability. Run live checks on both a personal connection and a corporate connection when available:
 
 ```powershell
-python -m pip install --upgrade pip
+.\.venv-build\Scripts\python.exe map_extractor.py "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --inspect --transport auto --tls-status
+.\.venv-build\Scripts\python.exe map_extractor.py "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --inspect --transport chrome
+.\.venv-build\Scripts\python.exe map_extractor.py "https://rdr2map.com/" --inspect --transport chrome
 ```
 
-Install runtime dependencies:
+Use reported bounds and a supported zoom for a small extraction or `--probe-tile`. Do not hard-code an old RDR2 maximum zoom as a release expectation. Confirm all expected layers are present and returned tiles are images.
+
+## 3. Build CLI and GUI
+
+Start with PyInstaller `--onedir`, which makes native-library issues easier to diagnose. The following commands use separate output directories and collect `curl_cffi` and its native dependencies:
 
 ```powershell
-python -m pip install -r requirements.txt
+.\.venv-build\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --console --name MapExtractorCLI --hidden-import=_cffi_backend --collect-all curl_cffi map_extractor.py
+.\.venv-build\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --windowed --name MapExtractor --hidden-import=_cffi_backend --collect-all curl_cffi gui.py
 ```
 
-Install build/test dependencies:
-
-```powershell
-python -m pip install pytest pyinstaller
-```
-
-Verify:
-
-```powershell
-python --version
-pyinstaller --version
-```
-
----
-
-# 5. Run Tests Before Packaging
-
-Run the full regression suite:
-
-```powershell
-python -m pytest -q
-```
-
-Do not proceed with a release if tests fail.
-
-Also verify the source application:
-
-```powershell
-python map_extractor.py --version
-```
-
-Check the CLI help:
-
-```powershell
-python map_extractor.py --help
-```
-
-Test a known-good RDR2 tile:
-
-```powershell
-python map_extractor.py "https://rdr2map.com/" `
-  --probe-tile 0,7,95,56 `
-  --transport chrome
-```
-
-Expected characteristics:
+Outputs:
 
 ```text
-status: 200
-content_type: image/jpeg
-is_image: true
-http_version: 2
-```
-
----
-
-# 6. Clean Previous Build Artifacts
-
-Before a release build:
-
-```powershell
-Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force .\dist -ErrorAction SilentlyContinue
-```
-
-If old `.spec` files are not intentionally maintained, remove them as well.
-
----
-
-# 7. Build the CLI
-
-For the first stable release workflow, use **PyInstaller `--onedir`**.
-
-This is easier to debug and generally more reliable with native libraries such as `curl_cffi`.
-
-Run:
-
-```powershell
-pyinstaller `
-  --noconfirm `
-  --clean `
-  --onedir `
-  --console `
-  --name MapExtractorCLI `
-  --hidden-import=_cffi_backend `
-  --collect-all curl_cffi `
-  map_extractor.py
-```
-
-Expected output:
-
-```text
-dist\
-  MapExtractorCLI\
+dist/
+  MapExtractorCLI/
     MapExtractorCLI.exe
-    _internal\
-      ...
-```
-
-Do not move only the `.exe`.
-
-The `_internal` directory is part of the application.
-
----
-
-# 8. Build the GUI
-
-Build the GUI separately:
-
-```powershell
-pyinstaller `
-  --noconfirm `
-  --clean `
-  --onedir `
-  --windowed `
-  --name MapExtractor `
-  --hidden-import=_cffi_backend `
-  --collect-all curl_cffi `
-  gui.py
-```
-
-Expected output:
-
-```text
-dist\
-  MapExtractor\
+    _internal/
+  MapExtractor/
     MapExtractor.exe
-    _internal\
-      ...
+    _internal/
 ```
 
-`--windowed` prevents a console window from appearing behind the Tkinter interface.
+Keep each complete directory together. Moving only an EXE breaks an onedir package. `.spec` files can be committed if they become maintained build configuration; generated build/dist directories are ignored.
 
----
-
-# 9. Verify the Frozen CLI
-
-Test the packaged executable rather than the Python source.
-
-Version:
+## 4. Validate the frozen applications
 
 ```powershell
 .\dist\MapExtractorCLI\MapExtractorCLI.exe --version
-```
-
-Help:
-
-```powershell
 .\dist\MapExtractorCLI\MapExtractorCLI.exe --help
-```
-
----
-
-## GTA III Analysis Test
-
-```powershell
-.\dist\MapExtractorCLI\MapExtractorCLI.exe `
-  "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" `
-  --inspect
-```
-
-Confirm:
-
-- page discovery succeeds
-- tile sets are found
-- zoom information appears correctly
-
----
-
-## RDR2 Chrome-Transport Test
-
-Use the known-good z7 probe:
-
-```powershell
-.\dist\MapExtractorCLI\MapExtractorCLI.exe `
-  "https://rdr2map.com/" `
-  --probe-tile 0,7,95,56 `
-  --transport chrome `
-  --tls-status
-```
-
-Confirm:
-
-```text
-status = 200
-content type = image/jpeg
-is image = true
-HTTP version = 2
-```
-
-This is an important packaging test because it exercises:
-
-- `curl_cffi`
-- Chrome impersonation
-- HTTP/2
-- branded-domain request headers
-- TLS handling
-
----
-
-# 10. Run a Small End-to-End Extraction
-
-Avoid testing a full high-resolution map during release validation.
-
-Use a low zoom level:
-
-```powershell
-.\dist\MapExtractorCLI\MapExtractorCLI.exe `
-  "https://rdr2map.com/" `
-  --zoom 2 `
-  --tileset 0 `
-  --output .\package-test `
-  --open-output
-```
-
-This validates:
-
-```text
-map discovery
-→ tile transport
-→ downloading
-→ caching
-→ stitching
-→ timer
-→ output-folder opening
-```
-
-Verify that a stitched image is produced.
-
----
-
-# 11. Test the Frozen GUI
-
-Launch:
-
-```powershell
+.\dist\MapExtractorCLI\MapExtractorCLI.exe "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --inspect --transport chrome --tls-status
+.\dist\MapExtractorCLI\MapExtractorCLI.exe "https://rdr2map.com/" --inspect --transport chrome
 .\dist\MapExtractor\MapExtractor.exe
 ```
 
-Verify:
+Check the following manually:
 
-- application starts without a console window
-- URL analysis works
-- zoom override works
-- transport selection works
-- extraction works
-- elapsed time appears after completion
-- output folder opens when enabled
-- closing and reopening the application works normally
+- GUI opens, defaults are correct, and Analyze succeeds.
+- `auto`, `chrome`, and explicit `requests` selections reach discovery as documented.
+- A small supported-zoom extraction produces a readable PNG and a manifest with no failed tiles.
+- A second run reuses cached tiles.
+- Disabling stitching downloads only tiles.
+- Zoom caps, progress, elapsed time and output-folder opening work.
+- An invalid URL or unavailable connection produces useful diagnostics.
+- Custom CA settings work on an inspection proxy, if applicable.
 
-Perform at least one low-zoom extraction.
+Repeat with only the staged package on a clean Windows PC or Windows Sandbox, ideally without Python installed. Verify on the personal-network environment that previously failed. Testing Python source alone does not validate a frozen package.
 
----
+A one-file build is optional after onedir passes. Replace `--onedir` with `--onefile` and repeat the same checks; one-file packaging changes startup and native-library loading behavior.
 
-# 12. Test on a Clean Windows Environment
+## 5. Stage a new archive and checksum
 
-This step is strongly recommended.
-
-Use either:
-
-- another Windows PC
-- Windows Sandbox
-- a clean virtual machine
-
-Ideally, Python should **not** be installed there.
-
-Copy only the packaged release build.
-
-Verify:
-
-```text
-GUI launches
-CLI launches
-GTA III analysis works
-RDR2 z7 probe works
-RDR2 low-zoom extraction works
-PNG stitching works
-timer works
-Open Output Folder works
-TLS handling works
-```
-
-This catches dependencies that may accidentally exist only on the development PC.
-
----
-
-# 13. Optional: Test a One-File Build
-
-Only attempt this after `--onedir` builds work reliably.
-
-CLI:
+Use a new version directory. These commands refuse to replace an existing staging directory or ZIP:
 
 ```powershell
-pyinstaller `
-  --noconfirm `
-  --clean `
-  --onefile `
-  --console `
-  --name MapExtractorCLI `
-  --hidden-import=_cffi_backend `
-  --collect-all curl_cffi `
-  map_extractor.py
+$releaseVersion = & .\.venv-build\Scripts\python.exe -c "from map_extractor import APP_VERSION; print(APP_VERSION)"
+$releaseName = "MapGenie-Map-Extractor-v$releaseVersion-Windows-x64"
+$releaseStage = Join-Path (Get-Location) "release\$releaseName"
+$releaseZip = "$releaseStage.zip"
+if ((Test-Path -LiteralPath $releaseStage) -or (Test-Path -LiteralPath $releaseZip)) {
+    throw "Release destination already exists. Choose a new version."
+}
+New-Item -ItemType Directory -Path $releaseStage | Out-Null
+Copy-Item -LiteralPath .\dist\MapExtractor -Destination (Join-Path $releaseStage GUI) -Recurse
+Copy-Item -LiteralPath .\dist\MapExtractorCLI -Destination (Join-Path $releaseStage CLI) -Recurse
+Copy-Item -LiteralPath .\README.md -Destination $releaseStage
+Copy-Item -LiteralPath .\build-requirements.txt -Destination $releaseStage
+Compress-Archive -Path $releaseStage -DestinationPath $releaseZip
+$releaseHash = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
+"$releaseHash  $releaseName.zip" | Set-Content -Encoding ascii -LiteralPath "$releaseZip.sha256"
 ```
 
-GUI:
+Open the ZIP, extract it elsewhere, and repeat a CLI inspection and GUI launch. Keep the checksum with the corresponding ZIP. Newly generated binaries/ZIPs are ignored by Git; upload them as release assets. Previously tracked v1.0 artifacts remain tracked.
 
-```powershell
-pyinstaller `
-  --noconfirm `
-  --clean `
-  --onefile `
-  --windowed `
-  --name MapExtractor `
-  --hidden-import=_cffi_backend `
-  --collect-all curl_cffi `
-  gui.py
-```
+## 6. Publish only after review
 
-The resulting files are approximately:
+Review the final diff, version and test results. Create the intended Git commit/tag, then publish a GitHub Release with the portable ZIP, its checksum and release notes. Signing and an installer are optional separate steps; keep signing credentials outside the repository.
 
-```text
-MapExtractor.exe
-MapExtractorCLI.exe
-```
-
-### Recommendation
-
-Prefer `--onedir` for the initial official release.
-
-One-file builds unpack themselves into a temporary directory at startup and may receive more scrutiny from corporate endpoint-security software.
-
----
-
-# 14. Recommended Future Improvement: Commit a PyInstaller Spec
-
-Once the build is stable, commit a PyInstaller `.spec` file to the repository.
-
-This avoids maintaining long command lines and makes official builds reproducible.
-
-The release command then becomes approximately:
-
-```powershell
-pyinstaller --noconfirm --clean MapExtractor.spec
-```
-
-A future shared spec can also package the GUI and CLI while sharing common dependencies.
-
-Do this only after the simple GUI and CLI builds are known to work reliably.
-
----
-
-# 15. Create the Release Directory
-
-Create a clean release folder:
-
-```powershell
-New-Item -ItemType Directory -Force .\release
-```
-
-Suggested structure:
-
-```text
-release\
-  MapGenie Map Extractor\
-    GUI\
-      MapExtractor.exe
-      _internal\
-    CLI\
-      MapExtractorCLI.exe
-      _internal\
-    README.md
-```
-
-Copy the built applications and README into it.
-
-Example:
-
-```powershell
-Copy-Item -Recurse `
-  ".\dist\MapExtractor" `
-  ".\release\MapGenie Map Extractor\GUI"
-
-Copy-Item -Recurse `
-  ".\dist\MapExtractorCLI" `
-  ".\release\MapGenie Map Extractor\CLI"
-
-Copy-Item `
-  ".\README.md" `
-  ".\release\MapGenie Map Extractor\README.md"
-```
-
----
-
-# 16. Create the Portable ZIP
-
-Recommended filename:
-
-```text
-MapGenie-Map-Extractor-v1.1-Windows-x64.zip
-```
-
-Create it:
-
-```powershell
-Compress-Archive `
-  -Path ".\release\MapGenie Map Extractor" `
-  -DestinationPath ".\release\MapGenie-Map-Extractor-v1.1-Windows-x64.zip"
-```
-
-Inspect the ZIP before publication.
-
----
-
-# 17. Generate a SHA-256 Checksum
-
-Run:
-
-```powershell
-Get-FileHash `
-  ".\release\MapGenie-Map-Extractor-v1.1-Windows-x64.zip" `
-  -Algorithm SHA256
-```
-
-Save the hash.
-
-Recommended release file:
-
-```text
-SHA256SUMS.txt
-```
-
-Example contents:
-
-```text
-<sha256>  MapGenie-Map-Extractor-v1.1-Windows-x64.zip
-```
-
-Publish this file alongside the release artifact.
-
----
-
-# 18. Optional: Create a Windows Installer
-
-For a polished Windows release, use **Inno Setup**.
-
-Suggested installer filename:
-
-```text
-MapGenie-Map-Extractor-v1.1-Setup.exe
-```
-
-Typical installer behavior:
-
-```text
-Install to:
-C:\Program Files\MapGenie Map Extractor\
-
-Install:
-GUI executable
-CLI executable
-bundled dependencies
-README
-
-Create:
-Start Menu shortcut
-optional Desktop shortcut
-uninstaller
-```
-
-Keep the portable ZIP available even if an installer is provided.
-
-Some users prefer software that does not require installation.
-
----
-
-# 19. Optional: Code-Sign the Binaries
-
-For wider distribution, signing is strongly recommended.
-
-Unsigned downloaded executables can trigger additional Windows reputation and security warnings.
-
-Windows signing uses `SignTool` from the Windows SDK.
-
-Example:
-
-```powershell
-signtool sign `
-  /fd SHA256 `
-  /tr YOUR_TIMESTAMP_SERVER `
-  /td SHA256 `
-  /a `
-  MapExtractor.exe
-```
-
-Verify:
-
-```powershell
-signtool verify /pa /v MapExtractor.exe
-```
-
-Normally sign:
-
-```text
-MapExtractor.exe
-MapExtractorCLI.exe
-Setup.exe
-```
-
-Never commit:
-
-- private signing keys
-- PFX files
-- certificate passwords
-
-Use environment/repository secrets or a managed signing service for automated builds.
-
----
-
-# 20. Final Pre-Release Validation
-
-Before creating the Git tag, verify all of the following:
-
-- [ ] `APP_VERSION` is correct
-- [ ] source tests pass
-- [ ] CLI build succeeds
-- [ ] GUI build succeeds
-- [ ] CLI `--version` is correct
-- [ ] CLI `--help` works
-- [ ] GTA III `--inspect` works
-- [ ] RDR2 z7 Chrome probe returns 200
-- [ ] low-zoom RDR2 extraction succeeds
-- [ ] PNG stitching succeeds
-- [ ] elapsed extraction timer works
-- [ ] `--open-output` works
-- [ ] GUI opens cleanly
-- [ ] GUI extraction works
-- [ ] GUI opens output folder when configured
-- [ ] clean-machine test succeeds
-- [ ] README is current
-- [ ] ZIP opens correctly
-- [ ] SHA-256 checksum is generated
-- [ ] installer is tested, if included
-- [ ] signatures verify, if signing is used
-
-Only continue if all applicable checks pass.
-
----
-
-# 21. Commit and Tag the Release
-
-Review the repository:
-
-```powershell
-git status
-```
-
-Commit:
-
-```powershell
-git add .
-git commit -m "Release v1.1"
-```
-
-Create an annotated tag:
-
-```powershell
-git tag -a v1.1 -m "MapGenie Map Extractor v1.1"
-```
-
-Push the source:
-
-```powershell
-git push origin main
-```
-
-Push the tag:
-
-```powershell
-git push origin v1.1
-```
-
----
-
-# 22. Create the GitHub Release
-
-Create the release from tag:
-
-```text
-v1.1
-```
-
-Recommended title:
-
-```text
-MapGenie Map Extractor v1.1
-```
-
-Attach:
-
-```text
-MapGenie-Map-Extractor-v1.1-Windows-x64.zip
-SHA256SUMS.txt
-MapGenie-Map-Extractor-v1.1-Setup.exe    (optional)
-```
-
-GitHub automatically generates source archives for the tagged commit, so manually uploading source ZIPs is normally unnecessary.
-
----
-
-# 23. Suggested Release Notes Format
-
-```markdown
-# MapGenie Map Extractor v1.1
-
-## Changes
-
-- ...
-- ...
-- ...
-
-## Downloads
-
-### Windows Portable
-
-`MapGenie-Map-Extractor-v1.1-Windows-x64.zip`
-
-### Windows Installer
-
-`MapGenie-Map-Extractor-v1.1-Setup.exe`
-
-## Verification
-
-SHA-256 checksums are provided in `SHA256SUMS.txt`.
-
-## Notes
-
-- Windows x64
-- No separate Python installation required
-- Supports canonical MapGenie maps and supported branded MapGenie domains
-```
-
----
-
-# 24. Post-Release Verification
-
-After publication:
-
-1. Download the artifact from the GitHub Release itself.
-2. Verify its SHA-256 checksum.
-3. Extract/install it on a clean machine.
-4. Launch the GUI.
-5. Run the CLI `--version`.
-6. Run the RDR2 z7 probe.
-7. Perform one low-zoom extraction.
-
-Testing the downloaded artifact catches upload or packaging mistakes that local testing cannot.
-
----
-
-# 25. Recommended Next Repository Additions
-
-Once manual releases are stable, consider adding:
-
-```text
-MapExtractor.spec
-build_windows.bat
-installer\
-  MapExtractor.iss
-```
-
-A future `build_windows.bat` could automate:
-
-```text
-clean
-→ test
-→ build GUI
-→ build CLI
-→ stage release directory
-→ create ZIP
-→ calculate SHA-256
-```
-
-Keep Git tagging, signing, and GitHub publication manual until the build process has proven reliable.
-
----
-
-# 26. Recommended Philosophy
-
-Keep the release process simple until there is a reason to make it more complex.
-
-For this project, the recommended progression is:
-
-```text
-Manual PyInstaller build
-→ reproducible spec file
-→ build script
-→ installer
-→ signing
-→ optional CI/CD
-```
-
-Avoid introducing Docker, Poetry, Nuitka, MSIX, auto-update infrastructure, or complex CI/CD solely for packaging unless the project develops a concrete need for them.
-
-The current PyInstaller-based workflow is sufficient for a reliable Windows release of MapGenie Map Extractor.
+Release notes should identify the concrete fixes, supported platform/Python source requirements, known limitations and the distinction between offline tests and live/package checks. After publication, download the uploaded archive, verify its checksum and test it again on a clean machine.

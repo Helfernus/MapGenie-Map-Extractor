@@ -6,7 +6,7 @@ if not exist ".venv\Scripts\python.exe" (
     pause
     exit /b 1
 )
-".vent\Scripts\python.exe" gui.py
+".venv\Scripts\python.exe" gui.py
 set "GUI_EXIT=%ERRORLEVEL%"
 if not "%GUI_EXIT%"=="0" pause
 exit /b %GUI_EXIT%

@@ -1,220 +1,179 @@
 # MapGenie Map Extractor
-This python project works to extract high-quality maps available at MapGenie.
 
-Downloads MapGenie-backed raster tiles at each layer's **highest actually downloadable zoom**, caches them, and optionally stitches them into a lossless PNG. It supports canonical `mapgenie.io` pages and branded frontends such as `rdr2map.com` whose tiles still come from `tiles.mapgenie.io`.
+Download MapGenie-backed raster tiles, cache them locally, and stitch each layer into a lossless PNG. The extractor probes for the highest downloadable zoom, or a user-specified zoom cap. It supports canonical `mapgenie.io` map URLs and branded MapGenie frontends such as `rdr2map.com`.
 
-## Use it first: GUI and CLI
+## Requirements and setup
 
-### Windows setup
+Use Python 3.11 or newer. The GUI requires Tkinter (included with the standard Windows Python installer; some Linux distributions package it separately). Runtime dependencies are listed in `requirements.txt`.
 
-1. Install Python 3.11+ (Python 3.14 is supported) and ensure `python` works in Command Prompt/PowerShell.
-2. Run `setup_windows.bat` once to install/update dependencies.
-3. For the GUI, run `run_gui.bat`.
+### Windows
 
-### GUI workflow
+1. Install Python 3.11+ with the Python launcher (`py`) or a working `python` command.
+2. Run `setup_windows.bat`. It creates or updates a project-local `.venv`, installs dependencies there, and checks imports.
+3. Run `run_gui.bat`. It uses that same `.venv`.
 
-1. Paste a map page URL, for example:
-    - GTA III: `https://mapgenie.io/grand-theft-auto-3/maps/liberty-city`
-    - RDR2: `https://rdr2map.com/`
-2. Choose an output folder.
-3. Leave **Max zoom = auto** for highest available detail, or enter a cap such as `6`.
-4. Leave **Transport = auto** unless diagnosing a problem.
-5. Click **Analyze** to inspect layers, bounds, advertised zoom, and highest downloadable zoom.
-6. Click **Download + Stitch** to cache tiles and build the PNGs. Completion shows elapsed time and, by default, opens the output folder.
+The setup script prefers `py -3`, then falls back to `python`. An existing `.venv` must also use Python 3.11+. To change its Python version, rename the old environment and rerun setup. Use `setup_windows.bat --no-pause` when running unattended.
 
-Useful GUI controls:
+For CLI commands on Windows, use the environment explicitly:
 
-- **Also discover sibling map pages**: canonical `mapgenie.io` URLs only. All tile sets on the current page are always processed.
-- **Stitch...**: disable to download/cache tiles without building PNGs.
-- **Open output folder when done**: enabled by default, uncheck to keep Explorer/Finder/File Manager closed.
-- **Workers / Delay / Retries**: tune download concurrency and pacing.
-- **Max zoom**: `auto` uses the highest downloadable level; a number caps preflight/download at that zoom and still falls back lower if needed.
-- **Transport**: `auto`, `chrome`, or `requests`, applied to page/API discovery and tile downloads. During discovery, `auto` tries Requests first and retries with Chrome impersonation if discovery fails. For tile downloads, `auto` uses Chrome impersonation for branded sites and Requests for canonical MapGenie pages.
-- **Custom CA bundle**: use an IT-provided PEM certificate bundle if corporate HTTPS inspection is not trusted automatically.
-- **Disable HTTPS verification**: diagnostic last resort only.
-
-### CLI syntax
-
-```bash
-python map_extractor.py "MAP_PAGE_URL" [options]
+```powershell
+.\.venv\Scripts\python.exe map_extractor.py "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --inspect
 ```
 
-Common commands:
+### macOS / Linux
 
-```bash
-# Analyze configuration + live highest-downloadable zoom
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+sh run_gui.sh
+```
+
+`run_gui.sh` uses `.venv/bin/python` when available, otherwise `python3`. Install your distribution's Tk package if needed, or use the CLI.
+
+### Packaged Windows builds
+
+A packaged EXE does not require a separate Python installation. Keep all files from its release archive together, including `_internal` directories when present. The archived v1.0 binaries under `release/` predate the current source fixes. Updating Python dependencies does not update an EXE; rebuild it using [the release guide](First-Release-Instructions.md).
+
+## GUI workflow
+
+1. Paste a map page URL, such as `https://mapgenie.io/grand-theft-auto-3/maps/liberty-city` or `https://rdr2map.com/`.
+2. Choose an output folder.
+3. Leave **Max zoom = auto** or enter a maximum zoom level.
+4. Leave **Transport = auto** unless diagnosing a problem.
+5. Click **Analyze** to discover layers, bounds, advertised zoom, and live tile availability.
+6. Click **Download + Stitch** to download and optionally stitch each layer.
+
+Controls:
+
+- **Also discover sibling map pages** expands canonical `mapgenie.io` URLs only. Branded domains keep the supplied URL. All layers on each selected page are processed.
+- **Stitch each tile set...** controls PNG creation. Clearing it downloads tiles only.
+- **Open folder when done** opens the output folder after successful extraction.
+- **Workers / Delay / Attempts** control concurrency, request spacing in seconds, and total attempts per tile (including the first attempt).
+- **Max zoom** caps the level checked. It must be at or above the layer's minimum zoom.
+- **Transport** controls discovery and tile requests; see the table below.
+- **Custom CA bundle** selects a PEM bundle for HTTPS verification.
+- **Disable HTTPS certificate verification** is an explicit diagnostic option, not a fix for a server block or unexpected page.
+
+## CLI
+
+The examples below use `python` to mean the interpreter in your environment: `.\.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on macOS/Linux. Replace `MAP_PAGE_URL` with the map's URL.
+
+```sh
+# Inspect configuration and probe live tile availability; no bulk download
 python map_extractor.py "MAP_PAGE_URL" --inspect
 
-# Download all tile sets and stitch PNGs
-python map_extractor.py "MAP_PAGE_URL" --output ./output
-
-# Same, then open the output directory when complete
+# Download all layers and stitch PNGs
 python map_extractor.py "MAP_PAGE_URL" --output ./output --open-output
 
-# Cap download at z6 (falls back lower only if z6 is unavailable)
-python map_extractor.py "MAP_PAGE_URL" --zoom 6 --output ./output
+# Cap zoom (must be within or above the layer's supported minimum)
+python map_extractor.py "MAP_PAGE_URL" --zoom 10
 
-# Download/cache only; do not stitch
-python map_extractor.py "MAP_PAGE_URL" --no-stitch --output ./output
+# Download/cache only, or select one layer index
+python map_extractor.py "MAP_PAGE_URL" --no-stitch
+python map_extractor.py "MAP_PAGE_URL" --tileset 0
 
-# Process one tile-set index only
-python map_extractor.py "MAP_PAGE_URL" --tileset 1 --output ./output
+# Discover sibling canonical map pages
+python map_extractor.py "MAP_PAGE_URL" --all-maps
 
-# Canonical mapgenie.io only: discover sibling map pages too
-python map_extractor.py "MAP_PAGE_URL" --all-maps --output ./output
+# Tune workers, spacing and total attempts per tile
+python map_extractor.py "MAP_PAGE_URL" --concurrency 2 --request-delay 0.25 --retries 6
 
-# Tune parallelism/rate/retries
-python map_extractor.py "MAP_PAGE_URL" --concurrency 2 --request-delay 0.25 --retries 6 --output ./output
+# Force a transport for discovery and tiles
+python map_extractor.py "MAP_PAGE_URL" --inspect --transport chrome
+python map_extractor.py "MAP_PAGE_URL" --inspect --transport requests
 
-# Force a transport
-python map_extractor.py "MAP_PAGE_URL" --transport chrome --output ./output
-python map_extractor.py "MAP_PAGE_URL" --transport requests --output ./output
+# Probe one coordinate: layer index, zoom, x, y (use values from inspection)
+python map_extractor.py "MAP_PAGE_URL" --probe-tile 0,10,508,508
 
-# Probe one exact tile: TILESET,Z,X,Y
-python map_extractor.py "MAP_PAGE_URL" --probe-tile 0,7,95,56 --transport chrome
-
-# Show TLS trust configuration
+# Inspect TLS settings or supply a custom PEM bundle
 python map_extractor.py "MAP_PAGE_URL" --inspect --tls-status
+python map_extractor.py "MAP_PAGE_URL" --inspect --ca-bundle "path/to/ca.pem"
 
-# Use a custom CA bundle
-python map_extractor.py "MAP_PAGE_URL" --inspect --ca-bundle "C:\path\to\corporate-root.pem"
-
-# Disable certificate verification (unsafe; diagnostic only)
-python map_extractor.py "MAP_PAGE_URL" --inspect --insecure
-
-# Version / built-in option reference
 python map_extractor.py --version
 python map_extractor.py --help
 ```
 
-Every CLI extraction prints its elapsed time on completion; `--open-output` additionally opens the output directory.
+`--retries` is retained for compatibility; its value is the total attempt count, not additional retries. Defaults are 4 workers, 0.12 seconds between tile requests, and 5 attempts. `--tileset` selects a layer during extraction; inspection describes all layers. `--probe-tile` specifies its own layer index. `--ca-bundle` and `--insecure` are mutually exclusive.
 
-### GTA III examples
+Successful commands exit with 0; handled failures and invalid arguments exit with 2. Failed tile downloads leave a manifest and cached tiles for resuming, and extraction reports failure before stitching that layer. Missing tiles (404 or storage-level XML `AccessDenied` after successful preflight) are recorded as holes, not failed downloads.
 
-```bash
-python map_extractor.py "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --inspect
-python map_extractor.py "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --output ./output
-python map_extractor.py "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --all-maps --output ./output
-```
+## Discovery and transport
 
-### RDR2 examples
+| Selection | Page and public API discovery | Tile downloads |
+| --- | --- | --- |
+| `auto` | Requests first; one Chrome retry if configuration discovery fails | Requests for canonical MapGenie; Chrome for branded frontends |
+| `requests` | Requests | Requests |
+| `chrome` | Chrome impersonation via `curl_cffi` | Chrome impersonation via `curl_cffi` |
 
-```bash
-# Analyze. RDR2 currently advertises z8 but the public tile set resolves to z7.
-python map_extractor.py "https://rdr2map.com/" --inspect --tls-status
+Discovery reads embedded JSON or public catalogue/full-map metadata. The tile host can differ from the page host. Chrome transport supplies browser TLS/HTTP behavior; it does not execute JavaScript or solve interactive challenges.
 
-# Known-good z7 diagnostic probe
-python map_extractor.py "https://rdr2map.com/" --probe-tile 0,7,95,56 --transport chrome
+For each layer the extractor:
 
-# Example z8 probe; currently returns storage-level AccessDenied
-python map_extractor.py "https://rdr2map.com/" --probe-tile 0,8,190,112 --transport chrome
+1. Resolves a URL template, coordinate bounds, and zoom range.
+2. Probes downward from the advertised maximum or configured cap.
+3. Downloads the highest level found accessible within that range.
+4. Reuses non-empty cached tile files and limits queued download work.
+5. Optionally streams a PNG with roughly one horizontal tile row in memory.
 
-# Normal download; preflight selects z7 because z8 is unavailable
-python map_extractor.py "https://rdr2map.com/" --output ./output
+Zoom availability can change. For example, a map can advertise levels whose public tile objects are unavailable. XML storage `403 AccessDenied` and missing tiles allow preflight to continue downward; ordinary 401/403/429, server failures, and complete transport failures stop analysis instead of silently downgrading. Do not assume a fixed RDR2 zoom from an old release or example.
 
-# Intentionally cap RDR2 at z6
-python map_extractor.py "https://rdr2map.com/" --zoom 6 --output ./output
-```
-
-Do **not** use `--all-maps` for `rdr2map.com`; branded sites do not share one sibling-page URL convention. Every tile set exposed by the supplied page is already processed.
-
-### macOS / Linux
-
-```bash
-python3 -m pip install -r requirements.txt
-python3 gui.py
-```
-
-If Tk is unavailable, use the CLI.
-
-## How it works
-
-The extractor does not automate panning or take screenshots. It discovers the map configuration from embedded page data when possible and can fall back to MapGenie's public catalogue/full-map metadata.
-
-For branded sites, the frontend and tile host are deliberately independent. A page such as `https://rdr2map.com/` can therefore resolve tile templates hosted under `https://tiles.mapgenie.io/games/... `.
-
-For each tile set it:
-
-1. Resolves the tile template, bounds, format, and advertised zoom range.
-2. Probes from the advertised maximum, or the optional configured zoom cap, downward.
-3. Selects the highest level at or below that target that actually returns image data.
-4. Downloads tiles with caching, bounded concurrency, pacing, retries, and resume support.
-5. Optionally streams the result into a PNG without allocating the complete image in RAM.
-
-## Effective zoom and RDR2
-
-Map metadata is not always the same as public tile availability. RDR2 currently advertises z8, while confirmed z8 objects return XML `403 AccessDenied`; z7 returns JPEG tiles normally.
-
-The extractor distinguishes that storage-level `AccessDenied` response from a generic WAF/CDN 403. It can therefore:
-
-- fall back from an unavailable advertised maximum to the highest proven image zoom;
-- record `advertised_max_zoom`, `highest_downloadable_zoom`, `selected_zoom`, and probe diagnostics in the manifest;
-- treat sparse storage-level `AccessDenied` holes inside an already proven zoom as transparent/missing tiles instead of rate limiting;
-- avoid silently downgrading on ordinary 401/403/429/5xx failures.
-
-Tile downloads from branded frontends default to the `chrome` transport via `curl_cffi`, including browser-like TLS/HTTP2 behavior and the required CORS origin/referer context. Canonical `mapgenie.io` tile downloads default to Requests. Page/API discovery tries Requests first in `auto` mode and retries once with Chrome if it cannot resolve the configuration. Selecting `chrome` or `requests` explicitly uses that transport for both discovery and tiles.
-
-# output
-
-A typical output tree is:
+## Output and resume
 
 ```text
 output/
-└── <game>/
-    └── <map>/
-        ├── map_info.json
-        ├── tileset_0_z*_manifest.json
-        ├── <map>_tileset-0__z*.png
-        └── tiles/
-            └── tileset_0/
-                └── <zoom>/
-                    └── <x>/
-                        └── <y>.ext
+  <game>/
+    <map>/
+      map_info.json
+      tileset_0_z<zoom>_manifest.json
+      <map>__tileset-0__z<zoom>.png
+      tiles/
+        tileset_0/
+          <zoom>/
+            <x>/
+              <y>.<extension>
 ```
 
-Existing non-empty cached tiles are reused on later runs, so interrupted jobs can resume.
-
-## Tree Symbol Windows Shortcuts
+The manifest records selected and advertised zoom, preflight results, request policy and download counts. With a zoom cap, `highest_downloadable_zoom` means the highest accessible zoom at or below that cap. Existing non-empty cached files are reused; delete an affected cache file to redownload corrupt content. Missing or unreadable tiles encountered during stitching are transparent; the first tile used to establish dimensions must be readable.
 
 * Alt + 192 └
 * Alt + 196 ─
 * Alt + 195 ├
+## Troubleshooting
 
-## Corporate proxy / certificate errors
+### Configuration not found on some machines
 
-If the browser works but Python reports `CERTIFICATE_VERIFY_FAILED` or a self-signed certificate in the chain, an HTTPS-inspection proxy may be presenting an organization-specific CA.
+This means the page and API did not provide configuration the parser could use. It does not mean a corporate certificate is required. Different networks can receive bot checks, consent/login pages, redirects, or other unexpected responses, including HTTP 200 pages. Corporate proxies may change the outbound IP and TLS connection seen by the website.
 
-On Windows the extractor uses the native trust roots where possible. Check the active setting with `--tls-status`. If necessary, pass an
-IT-provided PEM file with `--ca-bundle`. Use `--insecure` only as a temporary diagnostic because it disables server-certificate verification.
+Current source applies the transport selector to discovery, retries failed automatic discovery with Chrome, and reports HTTP status, final URL, content type, size, HTML title and underlying API errors. Update the source and dependencies, then try `--inspect --transport chrome --tls-status`. If it still fails, include the complete diagnostics and check whether the URL opens in a browser on that machine. Disabling TLS verification does not fix unexpected page content.
 
-## Configuration not found on some networks
+### Certificate verification errors
 
-`Could not find MapGenie tile-set configuration` means that neither the page nor the public API provided configuration the extractor could use. It does not mean a corporate certificate is required. A server can return a bot check, consent/login page, redirect or other unexpected content, sometimes with HTTP 200. The page format may also have changed. Corporate proxies can change the outbound IP and, when they inspect HTTPS, the TLS fingerprint seen by the site; consequently, the same code can receive different responses on corporate and home connections.
+An HTTPS-inspection proxy may present an organization-specific CA. Windows native ROOT/CA certificates are merged with certifi when the optional `truststore` backend is unavailable. `--tls-status` reports the discovery trust backend; Chrome uses curl's trust handling with the selected CA bundle. If required, supply an IT-provided PEM file with `--ca-bundle`. `--insecure` disables verification and should only be used for temporary diagnosis.
 
-Previously, discovery always used Requests, even when `chrome` was selected, and games-API errors were hidden. Discovery now honors the transport setting, retains API errors, and reports HTTP status, final URL, content type, size and HTML title where available. Automatic discovery retries with `curl_cffi`'s Chrome transport if the Requests attempt fails, keeping certificate verification and Requests' proxy/CA selection.
+### Download failures
 
-Update the source and dependencies (`setup_windows.bat` on Windows), then use **Transport = auto** or test Chrome explicitly:
+Inspect the log and layer manifest. Retry after a rate limit or transient failure clears; successful cached tiles are reused. A successful low-zoom run does not establish availability at higher zooms. Analysis and tile probes require network access even when some tiles are cached.
 
-```bash
-python map_extractor.py "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city" --inspect --transport chrome --tls-status
+## Development and tests
+
+Install optional development dependencies into the same environment:
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m unittest discover -s tests -v
+python -m coverage run -m unittest discover -s tests
+python -m coverage report -m
 ```
 
-If it still fails, include the complete diagnostics and check whether the same URL opens normally in a browser on the affected machine. Chrome impersonation does not execute JavaScript or solve interactive challenges, so it cannot guarantee access when a server requires them. Disabling certificate verification does not fix an unexpected HTML/API response. Existing packaged EXEs must be rebuilt to include this source fix and `curl_cffi`; installing dependencies beside an old EXE does not update it.
+The suite uses synthetic HTTP responses, temporary directories, and generated images. It covers discovery, parsing, transports, zoom selection, pacing, caching/retries, manifests, PNG pixels, CLI behavior, GUI logic, and a local HTTP end-to-end extraction. It does not depend on MapGenie's live availability. Tk variable tests use a Tcl interpreter without opening a window.
 
-## Large-map memory behavior
+Platform-specific launcher tests run on their host OS. The GitHub Actions workflow runs the suite on Windows and Ubuntu with Python 3.11 and 3.14, enforcing at least 90% combined statement/branch coverage.
 
-Downloads keep only a small bounded set of jobs in flight rather than creating a future for every coordinate. Stitching is also streaming: PNG scanlines are written incrementally, keeping roughly one horizontal tile row in memory instead of one giant RGBA canvas.
-
-## v1.0 maintenance release
-
-- Fixes GUI startup on Python 3.14: Tk variables are now created through one helper that always binds the Tk master explicitly.
-- Adds a regression test for Boolean Tk variable initialization.
-- Keeps the v0.9 bounded in-flight downloader and lean refactor unchanged.
-- Moves GUI/CLI usage and command examples to the top of this README.
+For a release, also perform the live and packaged GUI checks in [First-Release-Instructions.md](First-Release-Instructions.md). Unit tests cannot establish current CDN access or frozen executable compatibility on another machine.
 
 ## Limitations
 
-- MapGenie can change its page/API structures or tile access rules.
-- `--all-maps` is intentionally limited to canonical `mapgenie.io` URL layouts.
-- The extractor requires bounded tile coordinates and refuses unsafe unbounded full-grid crawling.
-- It downloads artwork from the original host and does not bundle MapGenie/game assets. Use downloaded material according to the site's terms and applicable rights.
+- MapGenie can change its page/API formats and access rules.
+- The extractor requires bounded tile coordinates; it does not crawl an unbounded grid.
+- PNG stitching uses bounded row memory, but very wide maps and disk usage can still be large.
+- Downloaded artwork remains subject to the source site's terms and applicable rights.
