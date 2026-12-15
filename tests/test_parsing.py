@@ -198,4 +198,3 @@ class CatalogueTests(unittest.TestCase):
             info = self.client.inspect_map(URL)
         self.assertEqual(info.tile_sets[0].pattern, "game/world/{z}/{x}/{y}.jpg")
         self.assertEqual(info.tile_sets[0].extension, "jpg")
-        

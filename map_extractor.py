@@ -118,6 +118,10 @@ class TileBounds:
     y_min: int
     y_max: int
 
+def __post_init__(self) -> None:
+    if self.x_max < self.x_min or self.y_max < self.y_min:
+        raise ValueError("Tile bounds must have min <= max on both axes")
+
     @property
     def columns(self) -> int:
         return self.x_max - self.x_min + 1
@@ -322,9 +326,9 @@ class MapGenieClient:
         if pos < 0:
             raise MapGenieError(f"Could not find {marker!r} in the page HTML")
         pos += len(marker)
-        while pos < len(html) and html[pos] not in "[{":
+        while pos < len(html) and html[pos].isspace():
             pos += 1
-        if pos == len(html):
+        if pos == len(html) or html[pos] not in "[{":
             raise MapGenieError(f"Found {marker!r}, but no JSON object followed it")
         opening, closing = ("{", "}") if html[pos] == "{" else ("[", "]")
         depth = 0
@@ -426,7 +430,7 @@ class MapGenieClient:
                     return exact
                 anchored = [g for g in matches if has_map(g)]
                 if len(anchored) == 1:
-                        return anchored[0]
+                    return anchored[0]
 
         if exact := next((g for g in games if g.get("slug") == game_slug), None):
             return exact
@@ -473,13 +477,13 @@ class MapGenieClient:
         if explicit := raw.get("extension") or raw.get("ext"):
             return str(explicit).lower().lstrip(".")
         path = urlparse(pattern).path if "://" in pattern else pattern.split("?", 1)[0]
-        match = re.search(r"].([A-Za-z0-9]+)$", path)
+        match = re.search(r"\.([A-Za-z0-9]+)$", path)
         return match.group(1).lower() if match else "png"
 
     @classmethod
     def _find_tile_sets_payload(cls, payload: object, depth: int = 0) -> tuple[list[dict], dict]:
         if depth > 8:
-            return [], 0
+            return [], {}
         if isinstance(payload, dict):
             for key in ("tile_sets", "tileSets"):
                 if isinstance(payload.get(key), list):
@@ -558,6 +562,8 @@ class MapGenieClient:
             return None
         min_zoom = int(raw.get("min_zoom", raw.get("minZoom", raw.get("minzoom", 0))))
         max_zoom = int(raw.get("max_zoom", raw.get("maxZoom", raw.get("maxzoom", min_zoom))))
+        if min_zoom < 0 or max_zoom < min_zoom:
+            raise MapGenieError(f"Invalid zoom range for tile set {index} {min_zoom}..{max_zoom}")
         name = raw.get("name") or raw.get("title") or raw.get("label") or raw.get("id") or f"tileset-{index}"
         bounds = raw.get("bounds") or raw.get("tile_bounds") or raw.get("tileBounds")
         return TileSetInfo(
@@ -638,7 +644,9 @@ class MapGenieClient:
             if api_map:
                 rows, config = self ._find_tile_sets_payload(api_map)
         if not rows and effective_game:
-            rows, config = self ._find_tile_sets_payload(effective_game)
+            # A game can contain several maps; never borrow a sibling's tile sets.
+            selected_game = {**effective_game, "maps": [candidate] if candidate else []}
+            rows, config = self ._find_tile_sets_payload(selected_game)
             if not rows:
                 diagnostics.append("game full API/data response contained no recognized tile sets")
         elif not rows and game is None:
@@ -669,8 +677,6 @@ class MapGenieClient:
         if not tile_sets:
             raise MapGenieError("Tile-set configuration contained no usable URL patterns")
         return MapInfo(game_slug, map_slug, title, map_id, str(base), tile_sets, url)
-
-    #Checkpoint 1
 
     @staticmethod
     def _dedupe_urls(urls: Iterable[str]) -> list[str]:
@@ -752,7 +758,7 @@ def _resolve_tile_transport(source_url: str, requested: str = "auto") -> str:
         detail = f" ({CURL_CFFI_IMPORT_ERROR})" if CURL_CFFI_IMPORT_ERROR else ""
         raise MapGenieError(
             "Chrome tile transport requires the 'curl_cffi' package" + detail + ".\n"
-            "Run setup windows.bat again or: python -m pip install -U curl_cffi"
+            "Run setup_windows.bat again or: python -m pip install -U curl_cffi"
         )
     return requested
 
@@ -1280,6 +1286,11 @@ def process_map(
         manifest = download_highest_zoom(
             info, ts, out, concurrency, retries, request_delay, progress, client.verify, tile_transport, max_zoom
         )
+        if manifest["download"]["failed"]:
+            raise MapGenieError(
+                f"{manifest['download']['failed']} tile(s) failed for tile set {ts.index}. "
+                f"See the manifest in {out} and retry to resume cached downloads."
+            )
         z = int(manifest["tile_set"]["selected_zoom"])
         if stitch:
             if progress:

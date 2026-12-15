@@ -1,0 +1,6 @@
+[run]
+branch = True
+source = map_extractor, gui
+
+[report]
+show_missing = True
