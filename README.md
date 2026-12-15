@@ -49,6 +49,7 @@ Controls:
 - **Stitch each tile set...** controls PNG creation. Clearing it downloads tiles only.
 - **Open folder when done** opens the output folder after successful extraction.
 - **Workers / Delay / Attempts** control concurrency, request spacing in seconds, and total attempts per tile (including the first attempt).
+- **Stop** halts after active tile requests finish. Downloaded tiles remain in the output cache; run again with the same URL, output folder, and zoom settings to reuse them and fetch the remaining tiles.
 - **Max zoom** caps the level checked. It must be at or above the layer's minimum zoom.
 - **Transport** controls discovery and tile requests; see the table below.
 - **Custom CA bundle** selects a PEM bundle for HTTPS verification.
@@ -133,7 +134,7 @@ output/
               <y>.<extension>
 ```
 
-The manifest records selected and advertised zoom, preflight results, request policy and download counts. With a zoom cap, `highest_downloadable_zoom` means the highest accessible zoom at or below that cap. Existing non-empty cached files are reused; delete an affected cache file to redownload corrupt content. Missing or unreadable tiles encountered during stitching are transparent; the first tile used to establish dimensions must be readable.
+The manifest records selected and advertised zoom, preflight results, request policy and download counts. A stopped run is marked in the manifest. With a zoom cap, `highest_downloadable_zoom` means the highest accessible zoom at or below that cap. Existing non-empty cached files are reused; rerunning the same URL, output folder, and zoom settings counts cached tiles and fetches the remaining coordinates. Delete an affected cache file to redownload corrupt content. Missing or unreadable tiles encountered during stitching are transparent; the first tile used to establish dimensions must be readable.
 
 * Alt + 192 └
 * Alt + 196 ─
