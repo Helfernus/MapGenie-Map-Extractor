@@ -1036,6 +1036,7 @@ def download_highest_zoom(
     verify: bool | str = DEFAULT_TLS_VERIFY,
     transport: str = "auto",
     max_zoom: int | None = None,
+    stop_event: threading.Event | None = None,
 ) -> dict:
     transport = _resolve_tile_transport(map_info.source_url, transport)
     z, preflight = find_highest_downloadable_zoom(map_info, tile_set, verify, transport, progress=progress, max_zoom=max_zoom)
@@ -1044,7 +1045,7 @@ def download_highest_zoom(
     tile_dir = output_dir / "tiles" / f"tileset_{tile_set.index}" / str(z)
     tile_dir.mkdir(parents=True, exist_ok=True)
     total = bounds.count
-    stats = {"downloaded": 0, "cached": 0, "missing": 0, "failed": 0, "rate_limited": 0, "total": total}
+    stats = {"downloaded": 0, "cached": 0, "missing": 0, "failed": 0, "rate_limited": 0, "stopped": 0, "total": total}
     pacer = RequestPacer(request_delay)
     completed = 0
     state_lock = threading.Lock()
@@ -1053,6 +1054,8 @@ def download_highest_zoom(
     def one(job: tuple[int, int]) -> tuple[str, int, int, str]:
         nonlocal completed
         x, y = job
+        if stop_event and stop_event.is_set():
+            return "stopped", x, y, ""
         path = tile_dir / str(x) / f"{y}.{ext}"
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > 0:
@@ -1061,6 +1064,8 @@ def download_highest_zoom(
         session = _thread_session(verify, map_info.source_url, transport)
         last_error = ""
         for attempt in range(attempts):
+            if stop_event and stop_event.is_set():
+                return "stopped", x, y, ""
             try:
                 pacer.wait()
                 response = session.get(url, timeout=30)
@@ -1096,6 +1101,8 @@ def download_highest_zoom(
     def jobs():
         for x in range(bounds.x_min, bounds.x_max + 1):
             for y in range(bounds.y_min, bounds.y_max + 1):
+                if stop_event and stop_event.is_set():
+                    return
                 yield x, y
 
     workers = max(1, concurrency)
@@ -1103,6 +1110,8 @@ def download_highest_zoom(
         iterator = iter(jobs())
         pending = set()
         for _ in range(min(total, workers * 4)):
+            if stop_event and stop_event.is_set():
+                break
             try:
                 pending.add(pool.submit(one, next(iterator)))
             except StopIteration:
@@ -1118,10 +1127,11 @@ def download_highest_zoom(
                 if progress:
                     suffix = f" ({x},{y})" + (f" failed: {detail}" if status == "failed" and detail else "")
                     progress(status + suffix, current, total)
-                try:
-                    pending.add(pool.submit(one, next(iterator)))
-                except StopIteration:
-                    pass
+                if not stop_event or not stop_event.is_set():
+                    try:
+                        pending.add(pool.submit(one, next(iterator)))
+                    except StopIteration:
+                        pass
 
     tile_meta = _tileset_metadata(tile_set)
     tile_meta.update(
@@ -1148,6 +1158,7 @@ def download_highest_zoom(
         },
         "download": stats,
     }
+    manifest["download"]["stopped"] = bool(stop_event and stop_event.is_set())
     (output_dir / f"tileset_{tile_set.index}_z{z}_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
 
@@ -1269,6 +1280,7 @@ def process_map(
     request_delay: float = 0.12,
     tile_transport: str = "auto",
     max_zoom: int | None = None,
+    stop_event: threading.Event | None = None,
 ) -> list[Path]:
     info = client.inspect_map(url)
     out = output_root / info.game_slug / info.map_slug
@@ -1281,11 +1293,16 @@ def process_map(
         raise MapGenieError(f"Tile set index {selected_tileset} was not found")
     stitched: list[Path] = []
     for ts in sets:
+        if stop_event and stop_event.is_set():
+            break
         if progress:
             progress(f"Downloading {info.map_slug} / tile set {ts.index}", 0, 1)
         manifest = download_highest_zoom(
-            info, ts, out, concurrency, retries, request_delay, progress, client.verify, tile_transport, max_zoom
+            info, ts, out, concurrency, retries, request_delay, progress, client.verify, tile_transport, max_zoom,
+            stop_event,
         )
+        if manifest["download"].get("stopped"):
+            break
         if manifest["download"]["failed"]:
             raise MapGenieError(
                 f"{manifest['download']['failed']} tile(s) failed for tile set {ts.index}. "

@@ -19,6 +19,8 @@ class ExtractorGUI(tk.Tk):
         self.geometry("940x720")
         self.minsize(800, 600)
         self.events: queue.Queue[tuple] = queue.Queue()
+        self.stop_event: threading.Event | None = None
+        self.extraction_active = False
 
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill="both", expand=True)
@@ -92,8 +94,10 @@ class ExtractorGUI(tk.Tk):
         buttons.grid(row=8, column=1, sticky="w", pady=(8, 10))
         self.analyze_button = ttk.Button(buttons, text="Analyze", command=self.analyze)
         self.run_button = ttk.Button(buttons, text="Download + Stitch", command=self.run_extraction)
+        self.stop_button = ttk.Button(buttons, text="Stop", command=self.stop_extraction, state="disabled")
         self.analyze_button.pack(side="left")
         self.run_button.pack(side="left", padx=(8, 0))
+        self.stop_button.pack(side="left", padx=(8, 0))
         ttk.Checkbutton(buttons, text="Open folder when done", variable=self.open_output_var).pack(side="left", padx=12)
 
         self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
@@ -153,6 +157,14 @@ class ExtractorGUI(tk.Tk):
         state = "disabled" if busy else "normal"
         self.analyze_button.configure(state=state)
         self.run_button.configure(state=state)
+        self.stop_button.configure(state="normal" if busy and self.extraction_active else "disabled")
+
+    def stop_extraction(self):
+        if self.stop_event and self.extraction_active:
+            self.stop_event.set()
+            self.stop_button.configure(state="disabled")
+            self.status_var.set("Stopping after active requests finish…")
+            self.append("Stop requested. Completed tiles will be kept for the next run.")
 
     def _fail(self, exc: Exception):
         self.set_busy(False)
@@ -160,7 +172,9 @@ class ExtractorGUI(tk.Tk):
         self.append("ERROR: " + str(exc))
         messagebox.showerror("Map extractor", str(exc))
 
-    def _launch(self, status: str, factory):
+    def _launch(self, status: str, factory, stoppable: bool = False):
+        self.extraction_active = stoppable
+        self.stop_event = threading.Event() if stoppable else None
         self.set_busy(True)
         self.log.delete("1.0", "end")
         self.status_var.set(status)
@@ -205,6 +219,7 @@ class ExtractorGUI(tk.Tk):
             retries = max(1, int(self.retries_var.get()))
             stitch = self.stitch_var.get()
             open_output = self.open_output_var.get()
+            stop_event = self.stop_event
 
             def progress(message: str, current: int, total: int):
                 self.events.put(("progress", message, current, total))
@@ -228,18 +243,24 @@ class ExtractorGUI(tk.Tk):
                         delay,
                         transport,
                         zoom,
+                        stop_event,
                     )
+                    if stop_event and stop_event.is_set():
+                        break
                     self.events.put(("log", f"Finished map {i}/{len(urls)}\n"))
                 if outputs:
                     self.events.put(("log", "Stitched PNG files:"))
                     for path in outputs:
                         self.events.put(("log", f"  {path}"))
                 elapsed = format_elapsed(time.perf_counter() - started)
-                self.events.put(("done", f"Extraction complete — {elapsed}", output if open_output else None))
+                if stop_event and stop_event.is_set():
+                    self.events.put(("done", f"Download stopped — {elapsed}. Completed tiles were saved; run again with the same settings to resume."))
+                else:
+                    self.events.put(("done", f"Extraction complete — {elapsed}", output if open_output else None))
 
             return work
 
-        self._launch("Starting…", factory)
+        self._launch("Starting…", factory, stoppable=True)
 
     def poll_events(self):
         try:
@@ -257,6 +278,8 @@ class ExtractorGUI(tk.Tk):
                     self.progress["value"] = 100
                     self.status_var.set(event[1])
                     self.set_busy(False)
+                    self.extraction_active = False
+                    self.stop_event = None
                     if len(event) > 2 and event[2]:
                         try:
                             open_folder(event[2])
