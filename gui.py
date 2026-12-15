@@ -64,7 +64,7 @@ class ExtractorGUI(tk.Tk):
         for label, variable, start, end, step, width in (
             ("Workers", self.concurrency_var, 1, 24, 1, 5),
             ("Delay (s)", self.request_delay_var, 0.0, 5.0, 0.05, 7),
-            ("Retries", self.retries_var, 1, 12, 1, 5),
+            ("Attempts", self.retries_var, 1, 12, 1, 5),
         ):
             ttk.Label(pacing, text=label).pack(side="left")
             ttk.Spinbox(pacing, from_=start, to=end, increment=step, textvariable=variable, width=width).pack(
@@ -121,14 +121,15 @@ class ExtractorGUI(tk.Tk):
             self.ca_var.set(path)
 
     def _make_client(self) -> MapGenieClient:
+        transport = self.transport_var.get().strip() or "auto"
         if self.insecure_var.get():
-            return MapGenieClient(verify=False)
+            return MapGenieClient(verify=False, transport=transport)
         if ca := self.ca_var.get().strip():
             path = Path(ca).expanduser().resolve()
             if not path.is_file():
                 raise MapGenieError(f"CA bundle not found: {path}")
-            return MapGenieClient(verify=str(path))
-        return MapGenieClient()
+            return MapGenieClient(verify=str(path), transport=transport)
+        return MapGenieClient(transport=transport)
 
     def _common(self):
         zoom = self.zoom_var.get().strip().lower()

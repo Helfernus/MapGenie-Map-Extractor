@@ -1,0 +1,137 @@
+import queue
+import tkinter as tk
+from types import MethodType, SimpleNamespace
+from unittest.mock import Mock, patch
+
+import gui
+from tests.support import TempCase, URL
+
+
+def variable(value):
+    return Mock(get=Mock(return_value=value))
+
+
+def view():
+    widget = SimpleNamespace(
+        events=queue.Queue(), status_var=variable("Ready"), progress={}, after=Mock(),
+        log=Mock(), analyze_button=Mock(), run_button=Mock(),
+        zoom_var=variable("auto"), url_var=variable(URL), all_maps_var=variable(False),
+        transport_var=variable("auto"), insecure_var=variable(False), ca_var=variable(""),
+        out_var=variable("output"), concurrency_var=variable(2), retries_var=variable(3),
+        request_delay_var=variable(0.1), stitch_var=variable(True), open_output_var=variable(True),
+    )
+    for name in ["_common", "_make_client", "_urls", "_tls_log", "append", "set_busy", "_fail", "_launch", "analyze", "run_extraction", "poll_events", "choose_output", "choose_ca"]:
+        setattr(widget, name, MethodType(getattr(gui.ExtractorGUI, name), widget))
+    return widget
+
+
+class GUITests(TempCase):
+    def setUp(self):
+        super().setUp()
+        self.view = view()
+        self.view.out_var = variable(str(self.root))
+
+    def test_tk_variables_bind_master_without_a_display(self):
+        interpreter = tk.Tcl()
+        for kind, value in [(tk.BooleanVar, True), (tk.BooleanVar, False), (tk.StringVar, "auto"), (tk.IntVar, 4), (tk.DoubleVar, 0.12)]:
+            result = gui.ExtractorGUI._var(interpreter, kind, value)
+            self.assertEqual(result.get(), value)
+
+    def test_window_construction_wires_controls_without_opening_a_window(self):
+        fake = SimpleNamespace(title=Mock(), geometry=Mock(), minsize=Mock(), after=Mock(), _var=Mock(side_effect=lambda kind, value: variable(value)))
+        for name in ["choose_output", "choose_ca", "analyze", "run_extraction", "poll_events"]:
+            setattr(fake, name, Mock())
+        # __init__ uses zero-argument super, so construct an instance without initializing Tk.
+        window = object.__new__(gui.ExtractorGUI)
+        window.__dict__.update(fake.__dict__)
+        widget_names = ["Frame", "Label", "Entry", "Button", "Checkbutton", "Spinbox", "Combobox", "Progressbar", "Scrollbar"]
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(tk.Tk, "__init__", return_value=None))
+            stack.enter_context(patch.object(gui.tk, "Text"))
+            for name in widget_names:
+                stack.enter_context(patch.object(gui.ttk, name))
+            gui.ExtractorGUI.__init__(window)
+        self.assertEqual(window.transport_var.get(), "auto")
+        self.assertTrue(window.stitch_var.get())
+        window.after.assert_called_once_with(100, window.poll_events)
+
+    def test_common_options_and_invalid_zoom(self):
+        self.view._make_client = Mock(return_value="client")
+        self.view.zoom_var = variable(" 2 ")
+        self.assertEqual(self.view._common(), ("client", URL, False, "auto", 2))
+        self.view.zoom_var = variable("bad")
+        with self.assertRaises(ValueError):
+            self.view._common()
+
+    def test_missing_ca_and_sibling_urls(self):
+        self.view.ca_var = variable(str(self.root / "missing.pem"))
+        with self.assertRaises(gui.MapGenieError):
+            self.view._make_client()
+        client = Mock(map_urls_for_game=Mock(return_value=[URL, "other"]))
+        self.assertEqual(self.view._urls(client, URL, False), [URL])
+        self.assertEqual(self.view._urls(client, URL, True), [URL, "other"])
+
+    def test_file_pickers_only_update_on_selection(self):
+        with patch.object(gui.filedialog, "askdirectory", return_value="chosen"):
+            self.view.choose_output()
+        self.view.out_var.set.assert_called_once_with("chosen")
+        with patch.object(gui.filedialog, "askopenfilename", return_value=""):
+            self.view.choose_ca()
+        self.view.ca_var.set.assert_not_called()
+        with patch.object(gui.filedialog, "askopenfilename", return_value="ca.pem"):
+            self.view.choose_ca()
+        self.view.ca_var.set.assert_called_once_with("ca.pem")
+
+    def test_launch_validation_and_worker_errors(self):
+        with patch.object(gui.messagebox, "showerror") as error:
+            self.view._launch("working", Mock(side_effect=ValueError("invalid")))
+        error.assert_called_once()
+        self.view.analyze_button.configure.assert_called_with(state="normal")
+        with patch.object(gui.threading, "Thread", side_effect=lambda target, daemon: SimpleNamespace(start=target)):
+            self.view._launch("working", lambda: Mock(side_effect=RuntimeError("worker failed")))
+        self.assertEqual(self.view.events.get_nowait(), ("error", "worker failed"))
+
+    def test_analyze_queues_progress_and_completion(self):
+        client = Mock(verify=True, inspect_map=Mock(return_value=self.info))
+        self.view._common = Mock(return_value=(client, URL, False, "chrome", 1))
+        self.view._launch = lambda status, factory: factory()()
+        with patch.object(gui, "describe_map_with_availability", return_value="details") as describe:
+            self.view.analyze()
+        describe.assert_called_once_with(self.info, True, "chrome", 1)
+        events = list(self.view.events.queue)
+        self.assertIn(("progress", "Analyzed 1/1", 1, 1), events)
+        self.assertEqual(events[-1], ("done", "Analysis complete"))
+
+    def test_extraction_passes_options_and_emits_output(self):
+        client = Mock(verify=True)
+        self.view._common = Mock(return_value=(client, URL, False, "requests", 1))
+        self.view._launch = lambda status, factory: factory()()
+
+        def extract(*args):
+            args[6]("downloaded", 1, 1)
+            return [self.root / "map.png"]
+
+        with patch.object(gui, "process_map", side_effect=extract) as process:
+            self.view.run_extraction()
+        self.assertEqual(process.call_args.args[3:6], (2, True, None))
+        self.assertEqual(process.call_args.args[7:], (3, 0.1, "requests", 1))
+        events = list(self.view.events.queue)
+        self.assertEqual(events[-1][0], "done")
+        self.assertEqual(events[-1][2], self.root.resolve())
+        self.assertIn(("progress", "downloaded", 1, 1), events)
+
+    def test_event_processing_updates_widgets_and_handles_open_failure(self):
+        for event in [("log", "hello"), ("progress", "work", 1, 2), ("progress", "waiting", 0, 0), ("done", "finished", self.root), ("error", "failure")]:
+            self.view.events.put(event)
+        with patch.object(gui.messagebox, "showinfo") as info, patch.object(gui.messagebox, "showerror") as error, patch.object(gui, "open_folder", side_effect=OSError("no opener")):
+            self.view.poll_events()
+        self.assertEqual(self.view.progress["value"], 100)
+        info.assert_called_once()
+        error.assert_called_once()
+        self.view.after.assert_called_once_with(100, self.view.poll_events)
+        self.assertTrue(any("no opener" in call.args[1] for call in self.view.log.insert.call_args_list))
+
+    def test_tls_log_marks_disabled_verification(self):
+        self.view._tls_log(Mock(verify=False, tls_status=Mock(return_value="TLS")))
+        self.assertIn("DISABLED", self.view.events.get_nowait()[1])
