@@ -118,9 +118,9 @@ class TileBounds:
     y_min: int
     y_max: int
 
-def __post_init__(self) -> None:
-    if self.x_max < self.x_min or self.y_max < self.y_min:
-        raise ValueError("Tile bounds must have min <= max on both axes")
+    def __post_init__(self) -> None:
+        if self.x_max < self.x_min or self.y_max < self.y_min:
+            raise ValueError("Tile bounds must have min <= max on both axes")
 
     @property
     def columns(self) -> int:
@@ -563,7 +563,7 @@ class MapGenieClient:
         min_zoom = int(raw.get("min_zoom", raw.get("minZoom", raw.get("minzoom", 0))))
         max_zoom = int(raw.get("max_zoom", raw.get("maxZoom", raw.get("maxzoom", min_zoom))))
         if min_zoom < 0 or max_zoom < min_zoom:
-            raise MapGenieError(f"Invalid zoom range for tile set {index} {min_zoom}..{max_zoom}")
+            raise MapGenieError(f"Invalid zoom range for tile set {index}: {min_zoom}..{max_zoom}")
         name = raw.get("name") or raw.get("title") or raw.get("label") or raw.get("id") or f"tileset-{index}"
         bounds = raw.get("bounds") or raw.get("tile_bounds") or raw.get("tileBounds")
         return TileSetInfo(
