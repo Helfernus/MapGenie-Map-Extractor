@@ -157,7 +157,8 @@ class ExtractorGUI(tk.Tk):
         state = "disabled" if busy else "normal"
         self.analyze_button.configure(state=state)
         self.run_button.configure(state=state)
-        self.stop_button.configure(state="normal" if busy and self.extraction_active else "disabled")
+        if stop_button := getattr(self, "stop_button", None):
+            stop_button.configure(state="normal" if busy and self.extraction_active else "disabled")
 
     def stop_extraction(self):
         if self.stop_event and self.extraction_active:
@@ -219,7 +220,7 @@ class ExtractorGUI(tk.Tk):
             retries = max(1, int(self.retries_var.get()))
             stitch = self.stitch_var.get()
             open_output = self.open_output_var.get()
-            stop_event = self.stop_event
+            stop_event = getattr(self, "stop_event", None)
 
             def progress(message: str, current: int, total: int):
                 self.events.put(("progress", message, current, total))
@@ -243,7 +244,7 @@ class ExtractorGUI(tk.Tk):
                         delay,
                         transport,
                         zoom,
-                        stop_event,
+                        stop_event=stop_event,
                     )
                     if stop_event and stop_event.is_set():
                         break

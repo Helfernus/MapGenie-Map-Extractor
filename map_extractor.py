@@ -1045,7 +1045,7 @@ def download_highest_zoom(
     tile_dir = output_dir / "tiles" / f"tileset_{tile_set.index}" / str(z)
     tile_dir.mkdir(parents=True, exist_ok=True)
     total = bounds.count
-    stats = {"downloaded": 0, "cached": 0, "missing": 0, "failed": 0, "rate_limited": 0, "stopped": 0, "total": total}
+    stats = {"downloaded": 0, "cached": 0, "missing": 0, "failed": 0, "rate_limited": 0, "total": total}
     pacer = RequestPacer(request_delay)
     completed = 0
     state_lock = threading.Lock()
@@ -1122,7 +1122,10 @@ def download_highest_zoom(
                 status, x, y, detail = future.result()
                 with state_lock:
                     completed += 1
-                    stats[status] += 1
+                    if status == "stopped":
+                        stats["stopped"] = stats.get("stopped", 0) + 1
+                    else:
+                        stats[status] += 1
                     current = completed
                 if progress:
                     suffix = f" ({x},{y})" + (f" failed: {detail}" if status == "failed" and detail else "")
@@ -1158,7 +1161,8 @@ def download_highest_zoom(
         },
         "download": stats,
     }
-    manifest["download"]["stopped"] = bool(stop_event and stop_event.is_set())
+    if stop_event and stop_event.is_set():
+        manifest["download"]["stopped"] = True
     (output_dir / f"tileset_{tile_set.index}_z{z}_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
 
@@ -1299,7 +1303,7 @@ def process_map(
             progress(f"Downloading {info.map_slug} / tile set {ts.index}", 0, 1)
         manifest = download_highest_zoom(
             info, ts, out, concurrency, retries, request_delay, progress, client.verify, tile_transport, max_zoom,
-            stop_event,
+            stop_event=stop_event,
         )
         if manifest["download"].get("stopped"):
             break

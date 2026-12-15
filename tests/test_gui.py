@@ -14,7 +14,7 @@ def variable(value):
 def view():
     widget = SimpleNamespace(
         events=queue.Queue(), status_var=variable("Ready"), progress={}, after=Mock(),
-        log=Mock(), analyze_button=Mock(), run_button=Mock(),
+        log=Mock(), analyze_button=Mock(), run_button=Mock(), stop_button=Mock(),
         zoom_var=variable("auto"), url_var=variable(URL), all_maps_var=variable(False),
         transport_var=variable("auto"), insecure_var=variable(False), ca_var=variable(""),
         out_var=variable("output"), concurrency_var=variable(2), retries_var=variable(3),
@@ -95,7 +95,7 @@ class GUITests(TempCase):
     def test_analyze_queues_progress_and_completion(self):
         client = Mock(verify=True, inspect_map=Mock(return_value=self.info))
         self.view._common = Mock(return_value=(client, URL, False, "chrome", 1))
-        self.view._launch = lambda status, factory: factory()()
+        self.view._launch = lambda status, factory, **kwargs: factory()()
         with patch.object(gui, "describe_map_with_availability", return_value="details") as describe:
             self.view.analyze()
         describe.assert_called_once_with(self.info, True, "chrome", 1)
@@ -106,10 +106,11 @@ class GUITests(TempCase):
     def test_extraction_passes_options_and_emits_output(self):
         client = Mock(verify=True)
         self.view._common = Mock(return_value=(client, URL, False, "requests", 1))
-        self.view._launch = lambda status, factory: factory()()
+        self.view._launch = lambda status, factory, **kwargs: factory()()
 
-        def extract(*args):
+        def extract(*args, **kwargs):
             args[6]("downloaded", 1, 1)
+            self.assertIsNone(kwargs["stop_event"])
             return [self.root / "map.png"]
 
         with patch.object(gui, "process_map", side_effect=extract) as process:
