@@ -15,8 +15,7 @@ URL = "https://mapgenie.io/game/maps/world"
 
 def make_map(bounds=None, min_zoom=0, max_zoom=1, extension="png", source=URL):
     bounds = bounds or {1: m.TileBounds(0, 1, 0, 1)}
-    tile_set = m.TileSetInfo(0, "Atlas", f"game/world/{{z}}/{{x}}/{{y}}.{extension}",
-                             extension, min_zoom, max_zoom, bounds, {})
+    tile_set = m.TileSetInfo(0, "Atlas", f"game/world/{{z}}/{{x}}/{{y}}.{extension}", extension, min_zoom, max_zoom, bounds, {})
     return m.MapInfo("game", "world", "World", 10, "https://tiles.mapgenie.io", [tile_set], source)
 
 

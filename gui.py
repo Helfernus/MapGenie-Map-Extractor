@@ -64,7 +64,7 @@ class ExtractorGUI(tk.Tk):
         for label, variable, start, end, step, width in (
             ("Workers", self.concurrency_var, 1, 24, 1, 5),
             ("Delay (s)", self.request_delay_var, 0.0, 5.0, 0.05, 7),
-            ("Retries", self.retries_var, 1, 12, 1, 5),
+            ("Attempts", self.retries_var, 1, 12, 1, 5),
         ):
             ttk.Label(pacing, text=label).pack(side="left")
             ttk.Spinbox(pacing, from_=start, to=end, increment=step, textvariable=variable, width=width).pack(
