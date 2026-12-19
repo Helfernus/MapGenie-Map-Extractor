@@ -7,7 +7,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from map_extractor import APP_VERSION, MapGenieClient, MapGenieError, describe_map_with_availability, format_elapsed, open_folder, process_map
+from map_extractor import APP_VERSION, MapGenieClient, MapGenieError, RunLog, _map_metadata, _tileset_metadata, describe_map_with_availability, format_elapsed, open_folder, process_map
 
 DEFAULT_URL = "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city"
 
@@ -196,15 +196,21 @@ class ExtractorGUI(tk.Tk):
     def analyze(self):
         def factory():
             client, url, all_maps, transport, zoom = self._common()
+            output = Path(self.out_var.get()).expanduser().resolve()
 
             def work():
-                self._tls_log(client)
-                urls = self._urls(client, url, all_maps)
-                for i, item in enumerate(urls, 1):
-                    info = client.inspect_map(item)
-                    self.events.put(("log", describe_map_with_availability(info, client.verify, transport, zoom)
-                                     + "\n"))
-                    self.events.put(("progress", f"Analyzed {i}/{len(urls)}", i, len(urls)))
+                with RunLog(output, "analysis", dict(url=url, all_maps=all_maps, transport=transport, zoom=zoom)) as run_log:
+                    self.events.put(("log", f"Run log: {run_log.path}"))
+                    self._tls_log(client)
+                    run_log.record("tls", verify=client.verify)
+                    urls = self._urls(client, url, all_maps)
+                    for i, item in enumerate(urls, 1):
+                        run_log.record("analysis_started", url=item)
+                        info = client.inspect_map(item)
+                        description = describe_map_with_availability(info, client.verify, transport, zoom)
+                        run_log.record("analysis", metadata=_map_metadata(info), tile_sets=[_tileset_metadata(ts) for ts in info.tile_sets], description=description)
+                        self.events.put(("log", description + "\n"))
+                        self.events.put(("progress", f"Analyzed {i}/{len(urls)}", i, len(urls)))
                 self.events.put(("done", "Analysis complete"))
 
             return work
@@ -227,28 +233,24 @@ class ExtractorGUI(tk.Tk):
 
             def work():
                 started = time.perf_counter()
-                self._tls_log(client)
-                urls = self._urls(client, url, all_maps)
-                outputs = []
-                for i, item in enumerate(urls, 1):
-                    self.events.put(("log", f"Processing {item}"))
-                    outputs += process_map(
-                        client,
-                        item,
-                        output,
-                        concurrency,
-                        stitch,
-                        None,
-                        progress,
-                        retries,
-                        delay,
-                        transport,
-                        zoom,
-                        stop_event=stop_event,
-                    )
-                    if stop_event and stop_event.is_set():
-                        break
-                    self.events.put(("log", f"Finished map {i}/{len(urls)}\n"))
+                settings = dict(url=url, all_maps=all_maps, transport=transport, zoom=zoom,
+                                concurrency=concurrency, request_delay=delay, retries=retries, stitch=stitch)
+                with RunLog(output, "extraction", settings) as run_log:
+                    self.events.put(("log", f"Run log: {run_log.path}"))
+                    self._tls_log(client)
+                    run_log.record("tls", verify=client.verify)
+                    urls = self._urls(client, url, all_maps)
+                    outputs = []
+                    for i, item in enumerate(urls, 1):
+                        self.events.put(("log", f"Processing {item}"))
+                        outputs += process_map(
+                            client, item, output, concurrency, stitch, None, progress,
+                            retries, delay, transport, zoom, stop_event=stop_event, run_log=run_log,
+                        )
+                        if stop_event and stop_event.is_set():
+                            run_log.status = "stopped"
+                            break
+                        self.events.put(("log", f"Finished map {i}/{len(urls)}\n"))
                 if outputs:
                     self.events.put(("log", "Stitched PNG files:"))
                     for path in outputs:
