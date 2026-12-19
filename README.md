@@ -122,6 +122,10 @@ Zoom availability can change. For example, a map can advertise levels whose publ
 
 ```text
 output/
+  runs/
+    YYYYMMDD-HHMMSS/
+      events.jsonl
+      summary.json
   <game>/
     <map>/
       map_info.json
@@ -133,6 +137,8 @@ output/
             <x>/
               <y>.<extension>
 ```
+
+The GUI and CLI create a run folder for each analysis, extraction, or tile probe. The timestamp uses local time. If a name already exists, the next available second is used. The GUI log and CLI output show the folder path. `events.jsonl` is written as work progresses. `summary.json` records the final status, elapsed time, settings, and events when the run exits. Extraction events include map metadata, tile manifests, and stitched file paths. Analysis events include the map description and availability results. Failed and stopped runs are recorded too. A forcibly terminated process may leave only the event file. Logs contain source URLs and local paths, so review them before sharing.
 
 The manifest records selected and advertised zoom, preflight results, request policy and download counts. A stopped run is marked in the manifest. With a zoom cap, `highest_downloadable_zoom` means the highest accessible zoom at or below that cap. Existing non-empty cached files are reused; rerunning the same URL, output folder, and zoom settings counts cached tiles and fetches the remaining coordinates. Delete an affected cache file to redownload corrupt content. Missing or unreadable tiles encountered during stitching are transparent; the first tile used to establish dimensions must be readable.
 
