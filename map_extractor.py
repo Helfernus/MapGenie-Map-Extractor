@@ -15,6 +15,7 @@ import time
 import zlib
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import urlparse
@@ -182,6 +183,52 @@ class MapInfo:
 
 class MapGenieError(RuntimeError):
     pass
+
+
+class RunLog:
+    """Persist a run's events and final status in a timestamped directory."""
+
+    def __init__(self, output: Path, operation: str, settings: dict):
+        parent = output / "runs"
+        parent.mkdir(parents=True, exist_ok=True)
+        self.started = datetime.now().astimezone()
+        stamp = self.started
+        while True:
+            self.path = parent / stamp.strftime("%Y%m%d-%H%M%S")
+            try:
+                self.path.mkdir()
+                break
+            except FileExistsError:
+                stamp += timedelta(seconds=1)
+        self.operation = operation
+        self.settings = settings
+        self.status = "completed"
+        self.records: list[dict] = []
+        self._clock = time.perf_counter()
+
+    def __enter__(self):
+        self.record("started", operation=self.operation, settings=self.settings)
+        return self
+
+    def record(self, event: str, **details: Any) -> None:
+        entry = {"time": datetime.now().astimezone().isoformat(), "event": event, **details}
+        with (self.path / "events.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+        self.records.append(entry)
+
+    def __exit__(self, exc_type, exc, traceback):
+        if exc is not None:
+            self.status = "stopped" if isinstance(exc, KeyboardInterrupt) else "failed"
+            self.record("error", error=str(exc), error_type=exc_type.__name__)
+        elapsed = time.perf_counter() - self._clock
+        self.record("finished", status=self.status, elapsed_seconds=elapsed)
+        summary = {
+            "operation": self.operation, "status": self.status,
+            "started_at": self.started.isoformat(), "elapsed_seconds": elapsed,
+            "settings": self.settings, "events": self.records,
+        }
+        (self.path / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        return False
 
 def _int_or_none(value: Any) -> int | None:
     try:
@@ -1046,6 +1093,7 @@ def download_highest_zoom(
     tile_dir.mkdir(parents=True, exist_ok=True)
     total = bounds.count
     stats = {"downloaded": 0, "cached": 0, "missing": 0, "failed": 0, "rate_limited": 0, "total": total}
+    failures: list[dict] = []
     pacer = RequestPacer(request_delay)
     completed = 0
     state_lock = threading.Lock()
@@ -1126,6 +1174,8 @@ def download_highest_zoom(
                         stats["stopped"] = stats.get("stopped", 0) + 1
                     else:
                         stats[status] += 1
+                        if status == "failed":
+                            failures.append({"x": x, "y": y, "error": detail})
                     current = completed
                 if progress:
                     suffix = f" ({x},{y})" + (f" failed: {detail}" if status == "failed" and detail else "")
@@ -1163,6 +1213,8 @@ def download_highest_zoom(
     }
     if stop_event and stop_event.is_set():
         manifest["download"]["stopped"] = True
+    if failures:
+        manifest["failed_tiles"] = sorted(failures, key=lambda item: (item["x"], item["y"]))
     (output_dir / f"tileset_{tile_set.index}_z{z}_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
 
@@ -1285,13 +1337,18 @@ def process_map(
     tile_transport: str = "auto",
     max_zoom: int | None = None,
     stop_event: threading.Event | None = None,
+    run_log: RunLog | None = None,
 ) -> list[Path]:
+    if run_log:
+        run_log.record("map_started", url=url)
     info = client.inspect_map(url)
     out = output_root / info.game_slug / info.map_slug
     out.mkdir(parents=True, exist_ok=True)
     meta = _map_metadata(info)
     meta["tile_sets"] = [_tileset_metadata(ts) for ts in info.tile_sets]
     (out / "map_info.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    if run_log:
+        run_log.record("map", metadata=meta, output=out)
     sets = info.tile_sets if selected_tileset is None else [ts for ts in info.tile_sets if ts.index == selected_tileset]
     if not sets:
         raise MapGenieError(f"Tile set index {selected_tileset} was not found")
@@ -1305,6 +1362,8 @@ def process_map(
             info, ts, out, concurrency, retries, request_delay, progress, client.verify, tile_transport, max_zoom,
             stop_event=stop_event,
         )
+        if run_log:
+            run_log.record("download", manifest=manifest, output=out)
         if manifest["download"].get("stopped"):
             break
         if manifest["download"]["failed"]:
@@ -1317,6 +1376,8 @@ def process_map(
             if progress:
                 progress(f"Stitching {info.map_slug} / tile set {ts.index}", 0, 1)
             stitched.append(stitch_to_png(info, ts, out, progress=progress, zoom=z))
+            if run_log:
+                run_log.record("stitched", path=stitched[-1])
     return stitched
 
 
@@ -1354,14 +1415,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    operation = "probe" if args.probe_tile else "analysis" if args.inspect else "extraction"
+    output = Path(args.output).expanduser().resolve()
+    try:
+        with RunLog(output, operation, vars(args).copy()) as run_log:
+            print(f"Run log: {run_log.path}")
+            result = _execute(args, run_log)
+            if result:
+                run_log.status = "failed"
+            return result
+    except OSError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def _execute(args: argparse.Namespace, run_log: RunLog) -> int:
     verify: bool | str | None = False if args.insecure else None
     if args.ca_bundle:
         path = Path(args.ca_bundle).expanduser().resolve()
         if not path.is_file():
+            run_log.record("error", error=f"CA bundle not found: {path}")
             print(f"ERROR: CA bundle not found: {path}", file=sys.stderr)
             return 2
         verify = str(path)
     client = MapGenieClient(verify=verify, transport=args.transport)
+    run_log.record("tls", backend=client.tls_status() if args.tls_status else SYSTEM_TRUST_BACKEND, verify=client.verify)
     if args.tls_status:
         effective = "DISABLED (--insecure)" if client.verify is False else client.verify
         print(f"{client.tls_status()} | effective verify={effective}")
@@ -1379,13 +1457,18 @@ def main(argv: list[str] | None = None) -> int:
             if ts is None:
                 raise MapGenieError(f"Tile set index {index} was not found")
             result = probe_tile(info, ts, z, x, y, client.verify, args.transport)
+            run_log.record("probe", result=result)
             print(json.dumps(result, indent=2))
             return 0 if result["status"] == 200 and result["is_image"] else 2
 
         urls = client.map_urls_for_game(args.url) if args.all_maps else [args.url]
         if args.inspect:
             for url in urls:
-                print(describe_map_with_availability(client.inspect_map(url), client.verify, args.transport, args.zoom), "\n")
+                run_log.record("analysis_started", url=url)
+                info = client.inspect_map(url)
+                description = describe_map_with_availability(info, client.verify, args.transport, args.zoom)
+                run_log.record("analysis", metadata=_map_metadata(info), tile_sets=[_tileset_metadata(ts) for ts in info.tile_sets], description=description)
+                print(description, "\n")
             return 0
 
         started = time.perf_counter()
@@ -1406,6 +1489,7 @@ def main(argv: list[str] | None = None) -> int:
                 max(0.0, args.request_delay),
                 args.transport,
                 args.zoom,
+                run_log=run_log,
             )
         if stitched:
             print("\nStitched files:")
@@ -1418,6 +1502,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"WARNING: Could not open output folder: {exc}", file=sys.stderr)
         return 0
     except (MapGenieError, requests.RequestException, OSError, ValueError) as exc:
+        run_log.record("error", error=str(exc), error_type=type(exc).__name__)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
