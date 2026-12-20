@@ -216,6 +216,10 @@ class RunLog:
             stream.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
         self.records.append(entry)
 
+    @property
+    def asset_dirs(self) -> list[Path]:
+        return list(dict.fromkeys(Path(event["output"]) for event in self.records if event["event"] == "map"))
+
     def __exit__(self, exc_type, exc, traceback):
         if exc is not None:
             self.status = "stopped" if isinstance(exc, KeyboardInterrupt) else "failed"
@@ -1395,7 +1399,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"%(prog)s {APP_VERSION}")
     p.add_argument("url", help="Map page URL, e.g. https://mapgenie.io/.../maps/... or https://rdr2map.com/")
     p.add_argument("--output", default="output", help="Output directory (default: output)")
-    p.add_argument("--open-output", action="store_true", help="Open output directory after a successful extraction")
+    p.add_argument("--open-output", action="store_true", help="Open title assets folders after a successful extraction")
     p.add_argument("--all-maps", action="store_true", help="Also process sibling canonical mapgenie.io map pages")
     p.add_argument("--inspect", action="store_true", help="Inspect config and live maximum zoom only")
     p.add_argument("--tileset", type=int, help="Only process one tile-set index")
@@ -1496,10 +1500,11 @@ def _execute(args: argparse.Namespace, run_log: RunLog) -> int:
             print("\n".join(f"  {path}" for path in stitched))
         print(f"\nExtraction complete in {format_elapsed(time.perf_counter() - started)}")
         if args.open_output:
-            try:
-                open_folder(output)
-            except OSError as exc:
-                print(f"WARNING: Could not open output folder: {exc}", file=sys.stderr)
+            for folder in run_log.asset_dirs:
+                try:
+                    open_folder(folder)
+                except OSError as exc:
+                    print(f"WARNING: Could not open assets folder: {exc}", file=sys.stderr)
         return 0
     except (MapGenieError, requests.RequestException, OSError, ValueError) as exc:
         run_log.record("error", error=str(exc), error_type=type(exc).__name__)

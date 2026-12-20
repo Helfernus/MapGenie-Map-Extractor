@@ -47,7 +47,8 @@ Controls:
 
 - **Also discover sibling map pages** expands canonical `mapgenie.io` URLs only. Branded domains keep the supplied URL. All layers on each selected page are processed.
 - **Stitch each tile set...** controls PNG creation. Clearing it downloads tiles only.
-- **Open folder when done** opens the output folder after successful extraction.
+- **Open folder when done** opens the title-specific assets folder after successful extraction. When processing multiple maps, each title folder opens.
+- After a run, **Open assets folder** opens the title folder or folders, and **Open run logs** opens that run’s timestamped log folder. Analysis runs show the log button only.
 - **Workers / Delay / Attempts** control concurrency, request spacing in seconds, and total attempts per tile (including the first attempt).
 - **Stop** halts after active tile requests finish. Downloaded tiles remain in the output cache; run again with the same URL, output folder, and zoom settings to reuse them and fetch the remaining tiles.
 - **Max zoom** caps the level checked. It must be at or above the layer's minimum zoom.

@@ -21,11 +21,13 @@ class ExtractorGUI(tk.Tk):
         self.events: queue.Queue[tuple] = queue.Queue()
         self.stop_event: threading.Event | None = None
         self.extraction_active = False
+        self.asset_dirs: list[Path] = []
+        self.run_log_dir: Path | None = None
 
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(11, weight=1)
+        frame.rowconfigure(12, weight=1)
 
         self.url_var = self._var(tk.StringVar, DEFAULT_URL)
         self.out_var = self._var(tk.StringVar, str((Path.cwd() / "output").resolve()))
@@ -104,10 +106,18 @@ class ExtractorGUI(tk.Tk):
         self.progress.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(0, 4))
         ttk.Label(frame, textvariable=self.status_var).grid(row=10, column=0, columnspan=3, sticky="w", pady=(0, 6))
         self.log = tk.Text(frame, wrap="word")
-        self.log.grid(row=11, column=0, columnspan=3, sticky="nsew")
+        self.log.grid(row=12, column=0, columnspan=3, sticky="nsew")
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.log.yview)
-        scroll.grid(row=11, column=3, sticky="ns")
+        scroll.grid(row=12, column=3, sticky="ns")
         self.log.configure(yscrollcommand=scroll.set)
+        self.completion_buttons = ttk.Frame(frame)
+        self.completion_buttons.grid(row=11, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        ttk.Label(self.completion_buttons, text="Run results").pack(side="left", padx=(0, 10))
+        self.assets_button = ttk.Button(self.completion_buttons, text="Open assets folder", command=self.open_assets)
+        self.assets_button.pack(side="left")
+        self.logs_button = ttk.Button(self.completion_buttons, text="Open run logs", command=self.open_run_logs)
+        self.logs_button.pack(side="left", padx=8)
+        self.completion_buttons.grid_remove()
         self.after(100, self.poll_events)
 
     def _var(self, kind, value):
@@ -153,6 +163,25 @@ class ExtractorGUI(tk.Tk):
         self.log.insert("end", text + "\n")
         self.log.see("end")
 
+    def _open_folders(self, folders):
+        for folder in folders:
+            try:
+                open_folder(folder)
+            except OSError as exc:
+                self.append(f"Could not open {folder}: {exc}")
+
+    def open_assets(self):
+        self._open_folders(self.asset_dirs)
+
+    def open_run_logs(self):
+        if self.run_log_dir:
+            self._open_folders([self.run_log_dir])
+
+    def _hide_completion_buttons(self):
+        self.asset_dirs = []
+        self.run_log_dir = None
+        self.completion_buttons.grid_remove()
+
     def set_busy(self, busy: bool):
         state = "disabled" if busy else "normal"
         self.analyze_button.configure(state=state)
@@ -174,6 +203,7 @@ class ExtractorGUI(tk.Tk):
         messagebox.showerror("Map extractor", str(exc))
 
     def _launch(self, status: str, factory, stoppable: bool = False):
+        self._hide_completion_buttons()
         self.extraction_active = stoppable
         self.stop_event = threading.Event() if stoppable else None
         self.set_busy(True)
@@ -211,6 +241,7 @@ class ExtractorGUI(tk.Tk):
                         run_log.record("analysis", metadata=_map_metadata(info), tile_sets=[_tileset_metadata(ts) for ts in info.tile_sets], description=description)
                         self.events.put(("log", description + "\n"))
                         self.events.put(("progress", f"Analyzed {i}/{len(urls)}", i, len(urls)))
+                self.events.put(("locations", [], run_log.path))
                 self.events.put(("done", "Analysis complete"))
 
             return work
@@ -256,10 +287,11 @@ class ExtractorGUI(tk.Tk):
                     for path in outputs:
                         self.events.put(("log", f"  {path}"))
                 elapsed = format_elapsed(time.perf_counter() - started)
+                self.events.put(("locations", run_log.asset_dirs, run_log.path))
                 if stop_event and stop_event.is_set():
                     self.events.put(("done", f"Download stopped — {elapsed}. Completed tiles were saved; run again with the same settings to resume."))
                 else:
-                    self.events.put(("done", f"Extraction complete — {elapsed}", output if open_output else None))
+                    self.events.put(("done", f"Extraction complete — {elapsed}", run_log.asset_dirs if open_output else None))
 
             return work
 
@@ -277,6 +309,14 @@ class ExtractorGUI(tk.Tk):
                     pct = current * 100 / total if total else 0
                     self.progress["value"] = pct
                     self.status_var.set(f"{message} — {current}/{total} ({pct:.1f}%)" if total else message)
+                elif kind == "locations":
+                    self.asset_dirs, self.run_log_dir = event[1:]
+                    if self.asset_dirs:
+                        self.assets_button.pack(side="left", before=self.logs_button)
+                        self.assets_button.configure(text="Open assets folders" if len(self.asset_dirs) > 1 else "Open assets folder")
+                    else:
+                        self.assets_button.pack_forget()
+                    self.completion_buttons.grid()
                 elif kind == "done":
                     self.progress["value"] = 100
                     self.status_var.set(event[1])
@@ -284,10 +324,7 @@ class ExtractorGUI(tk.Tk):
                     self.extraction_active = False
                     self.stop_event = None
                     if len(event) > 2 and event[2]:
-                        try:
-                            open_folder(event[2])
-                        except OSError as exc:
-                            self.append(f"Could not open output folder: {exc}")
+                        self._open_folders(event[2] if isinstance(event[2], list) else [event[2]])
                     messagebox.showinfo("Map extractor", event[1])
                 elif kind == "error":
                     self._fail(RuntimeError(event[1]))
