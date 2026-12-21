@@ -13,7 +13,8 @@ def variable(value):
 
 def view():
     widget = SimpleNamespace(
-        events=queue.Queue(), status_var=variable("Ready"), progress={}, after=Mock(),
+        events=queue.Queue(), status_var=variable("Ready"), rate_var=variable("—"),
+        remaining_var=variable("—"), progress={}, after=Mock(),
         log=Mock(), analyze_button=Mock(), run_button=Mock(), stop_button=Mock(),
         zoom_var=variable("auto"), url_var=variable(URL), all_maps_var=variable(False),
         transport_var=variable("auto"), insecure_var=variable(False), ca_var=variable(""),

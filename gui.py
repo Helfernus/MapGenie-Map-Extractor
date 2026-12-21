@@ -43,6 +43,8 @@ class ExtractorGUI(tk.Tk):
         self.insecure_var = self._var(tk.BooleanVar, False)
         self.tls_var = self._var(tk.StringVar, MapGenieClient.tls_status())
         self.status_var = self._var(tk.StringVar, "Ready")
+        self.rate_var = self._var(tk.StringVar, "—")
+        self.remaining_var = self._var(tk.StringVar, "—")
 
         ttk.Label(frame, text="Map page URL").grid(row=0, column=0, sticky="w", pady=(0, 6))
         ttk.Entry(frame, textvariable=self.url_var).grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 6))
@@ -103,15 +105,25 @@ class ExtractorGUI(tk.Tk):
         ttk.Checkbutton(buttons, text="Open folder when done", variable=self.open_output_var).pack(side="left", padx=12)
 
         self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
-        self.progress.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        self.progress.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(0, 6))
         ttk.Label(frame, textvariable=self.status_var).grid(row=10, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        metrics = ttk.Frame(frame)
+        metrics.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(0, 10))
+        metrics.columnconfigure(0, weight=1)
+        metrics.columnconfigure(1, weight=2)
+        for column, title, variable in ((0, "Processing speed", self.rate_var),
+                                        (1, "Estimated time remaining", self.remaining_var)):
+            card = ttk.Frame(metrics, padding=(12, 8), relief="groove", borderwidth=1)
+            card.grid(row=0, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
+            ttk.Label(card, text=title).pack(anchor="w")
+            ttk.Label(card, textvariable=variable, font=("TkDefaultFont", 11, "bold")).pack(anchor="w", pady=(3, 0))
         self.log = tk.Text(frame, wrap="word")
         self.log.grid(row=12, column=0, columnspan=3, sticky="nsew")
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.log.yview)
         scroll.grid(row=12, column=3, sticky="ns")
         self.log.configure(yscrollcommand=scroll.set)
         self.completion_buttons = ttk.Frame(frame)
-        self.completion_buttons.grid(row=11, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        self.completion_buttons.grid(row=13, column=0, columnspan=3, sticky="w", pady=(8, 0))
         ttk.Label(self.completion_buttons, text="Run results").pack(side="left", padx=(0, 10))
         self.assets_button = ttk.Button(self.completion_buttons, text="Open assets folder", command=self.open_assets)
         self.assets_button.pack(side="left")
@@ -199,6 +211,8 @@ class ExtractorGUI(tk.Tk):
     def _fail(self, exc: Exception):
         self.set_busy(False)
         self.status_var.set("Error")
+        self.rate_var.set("—")
+        self.remaining_var.set("—")
         self.append("ERROR: " + str(exc))
         messagebox.showerror("Map extractor", str(exc))
 
@@ -209,6 +223,8 @@ class ExtractorGUI(tk.Tk):
         self.set_busy(True)
         self.log.delete("1.0", "end")
         self.status_var.set(status)
+        self.rate_var.set("—")
+        self.remaining_var.set("—")
         try:
             worker = factory()
         except Exception as exc:
@@ -308,7 +324,10 @@ class ExtractorGUI(tk.Tk):
                     _, message, current, total = event
                     pct = current * 100 / total if total else 0
                     self.progress["value"] = pct
-                    self.status_var.set(f"{message} — {current}/{total} ({pct:.1f}%)" if total else message)
+                    description = getattr(message, "description", message)
+                    self.rate_var.set(getattr(message, "rate", "—"))
+                    self.remaining_var.set(getattr(message, "remaining", "—"))
+                    self.status_var.set(f"{description} — {current}/{total} ({pct:.1f}%)" if total else description)
                 elif kind == "locations":
                     self.asset_dirs, self.run_log_dir = event[1:]
                     if self.asset_dirs:
@@ -318,6 +337,8 @@ class ExtractorGUI(tk.Tk):
                         self.assets_button.pack_forget()
                     self.completion_buttons.grid()
                 elif kind == "done":
+                    self.rate_var.set("—")
+                    self.remaining_var.set("—")
                     self.progress["value"] = 100
                     self.status_var.set(event[1])
                     self.set_busy(False)
