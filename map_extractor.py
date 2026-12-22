@@ -96,7 +96,7 @@ USER_AGENT = (
 )
 DEFAULT_TILES_BASE_URL = "https://tiles.mapgenie.io"
 DEFAULT_API_BASE_URL = "https://mapgenie.io/api/v1"
-APP_VERSION = "1.1"
+APP_VERSION = "1.2"
 ProgressCallback = Callable[[str, int, int], None]
 
 
