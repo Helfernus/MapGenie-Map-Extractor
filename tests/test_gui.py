@@ -22,8 +22,9 @@ def view():
         request_delay_var=variable(0.1), stitch_var=variable(True), open_output_var=variable(True),
         completion_buttons=Mock(), assets_button=Mock(), logs_button=Mock(), asset_dirs=[], run_log_dir=None,
         extraction_active=False,
+        run_started=None, elapsed_var=variable("00:00:00"), reset_button=Mock(),
     )
-    for name in ["_common", "_make_client", "_urls", "_tls_log", "append", "set_busy", "_fail", "_launch", "analyze", "run_extraction", "poll_events", "choose_output", "choose_ca", "_open_folders", "open_assets", "open_run_logs", "_hide_completion_buttons"]:
+    for name in ["_common", "_make_client", "_urls", "_tls_log", "append", "set_busy", "_fail", "_launch", "analyze", "run_extraction", "poll_events", "choose_output", "choose_ca", "_open_folders", "open_assets", "open_run_logs", "_hide_completion_buttons", "_update_elapsed", "_finish_elapsed", "reset_run"]:
         setattr(widget, name, MethodType(getattr(gui.ExtractorGUI, name), widget))
     return widget
 
@@ -148,6 +149,39 @@ class GUITests(TempCase):
             self.view.poll_events()
         self.view.progress.update_progress.assert_called_once_with(1, 3, 0.5, False)
         self.view.status_var.set.assert_any_call("Tile set 2/3 · downloaded — 5/10 (50.0%)")
+
+    def test_elapsed_updates_and_freezes_on_completion(self):
+        self.assertEqual(gui.format_run_clock(3661.9), "01:01:01")
+        self.view.run_started = 100
+        with patch.object(gui.time, "monotonic", return_value=165):
+            self.view.poll_events()
+        self.view.elapsed_var.set.assert_called_with("00:01:05")
+        self.view.events.put(("done", "Complete"))
+        with patch.object(gui.time, "monotonic", return_value=170), patch.object(gui.messagebox, "showinfo"):
+            self.view.poll_events()
+        self.assertIsNone(self.view.run_started)
+        self.view.elapsed_var.set.assert_called_with("00:01:10")
+
+    def test_reset_clears_only_run_display_and_results(self):
+        self.view.asset_dirs = [self.root]
+        self.view.run_log_dir = self.root / "logs"
+        self.view.reset_run()
+        self.view.log.delete.assert_called_once_with("1.0", "end")
+        self.view.status_var.set.assert_called_once_with("Ready")
+        self.view.elapsed_var.set.assert_called_once_with("00:00:00")
+        self.view.progress.update_progress.assert_called_once_with(0, 1, 0)
+        self.assertEqual(self.view.asset_dirs, [])
+        self.assertIsNone(self.view.run_log_dir)
+        for name in ("url_var", "out_var", "all_maps_var", "stitch_var", "concurrency_var", "request_delay_var",
+                     "retries_var", "transport_var", "zoom_var", "ca_var", "insecure_var", "open_output_var"):
+            getattr(self.view, name).set.assert_not_called()
+
+    def test_reset_is_unavailable_during_a_run(self):
+        self.view.run_started = 100
+        self.view.set_busy(True)
+        self.view.reset_button.configure.assert_called_with(state="disabled")
+        self.view.reset_run()
+        self.view.log.delete.assert_not_called()
 
     def test_segments_draw_equal_width_and_completed_colors(self):
         canvas = SimpleNamespace(count=3, index=1, fraction=0.5, complete=False, delete=Mock(), create_rectangle=Mock(),
