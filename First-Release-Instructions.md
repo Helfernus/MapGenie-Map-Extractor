@@ -1,10 +1,10 @@
 # Windows release guide
 
-This guide builds and validates a Windows package from the current source. It does not publish anything automatically. Existing v1.0 files in `release/` are historical artifacts and do not include subsequent source fixes.
+This guide builds and validates a Windows package from the current source. It does not publish anything automatically. Existing v1.0 and v1.1 files in `release/` are historical artifacts and do not include subsequent source fixes.
 
 ## 1. Prepare a release version and isolated environment
 
-Review `git status` and the source changes first. Before publishing a new version, update `APP_VERSION` in `map_extractor.py`; use that same value in the release title, tag and archive name. Do not overwrite the historical v1.0 artifacts with different code.
+Review `git status` and the source changes first. Before publishing a new version, update `APP_VERSION` in `map_extractor.py` and the changelog in `README.md`; use that same version in the release title, tag and archive name. Preserve historical release artifacts.
 
 Use a supported Python version (3.11+; test Python 3.14 for the current Windows build). In PowerShell, from the repository root:
 

@@ -2,6 +2,23 @@
 
 Download MapGenie-backed raster tiles, cache them locally, and stitch each layer into a lossless PNG. The extractor probes for the highest downloadable zoom, or a user-specified zoom cap. It supports canonical `mapgenie.io` map URLs and branded MapGenie frontends such as `rdr2map.com`.
 
+## Changelog
+
+### v1.2
+
+- Added a segmented GUI download bar showing progress for each tile set, with completed sets distinguished from the active set.
+- Added elapsed time, processing speed, tile-set time remaining, and an estimated time remaining for the full run. Estimates adapt to observed download and stitching speeds and account for cached tiles. They may initially show “Estimating…”.
+- Added **Clear / Reset** to clear the completed run display and progress metrics. Reset is unavailable while a run is active.
+- Added timestamped run logs for analysis, extraction, and tile probes. The event log and summary capture settings, results, errors, and elapsed time.
+- Added **Open assets folder** and **Open run logs** actions after a run. Automatic folder opening now opens the title-specific assets folders.
+- Added failed tile coordinates and error details to manifests, and added a [tile-set reference](TILESET_REFERENCE.md) with point-in-time zoom and bounds findings.
+- Expanded tests for ETA calculations, run logging, CLI progress, and GUI controls.
+
+### v1.1
+
+- Added stop and resume support using cached tiles, with stopped runs recorded in the manifest.
+- Added elapsed extraction time and improved handling of partial downloads.
+
 ## Requirements and setup
 
 Use Python 3.11 or newer. The GUI requires Tkinter (included with the standard Windows Python installer; some Linux distributions package it separately). Runtime dependencies are listed in `requirements.txt`.
@@ -32,7 +49,7 @@ sh run_gui.sh
 
 ### Packaged Windows builds
 
-A packaged EXE does not require a separate Python installation. Keep all files from its release archive together, including `_internal` directories when present. The archived v1.0 binaries under `release/` predate the current source fixes. Updating Python dependencies does not update an EXE; rebuild it using [the release guide](First-Release-Instructions.md).
+A packaged EXE does not require a separate Python installation. Extract the complete release archive and keep each application’s `_internal` directory beside its EXE. The archived v1.0 and v1.1 builds predate the v1.2 changes. See [the release guide](First-Release-Instructions.md) for building from source.
 
 ## GUI workflow
 
