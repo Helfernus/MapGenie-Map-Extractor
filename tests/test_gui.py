@@ -14,13 +14,14 @@ def variable(value):
 def view():
     widget = SimpleNamespace(
         events=queue.Queue(), status_var=variable("Ready"), rate_var=variable("—"),
-        remaining_var=variable("—"), tile_remaining_var=variable("—"), progress={}, after=Mock(),
+        remaining_var=variable("—"), tile_remaining_var=variable("—"), progress=Mock(), after=Mock(),
         log=Mock(), analyze_button=Mock(), run_button=Mock(), stop_button=Mock(),
         zoom_var=variable("auto"), url_var=variable(URL), all_maps_var=variable(False),
         transport_var=variable("auto"), insecure_var=variable(False), ca_var=variable(""),
         out_var=variable("output"), concurrency_var=variable(2), retries_var=variable(3),
         request_delay_var=variable(0.1), stitch_var=variable(True), open_output_var=variable(True),
         completion_buttons=Mock(), assets_button=Mock(), logs_button=Mock(), asset_dirs=[], run_log_dir=None,
+        extraction_active=False,
     )
     for name in ["_common", "_make_client", "_urls", "_tls_log", "append", "set_busy", "_fail", "_launch", "analyze", "run_extraction", "poll_events", "choose_output", "choose_ca", "_open_folders", "open_assets", "open_run_logs", "_hide_completion_buttons"]:
         setattr(widget, name, MethodType(getattr(gui.ExtractorGUI, name), widget))
@@ -51,6 +52,7 @@ class GUITests(TempCase):
         with ExitStack() as stack:
             stack.enter_context(patch.object(tk.Tk, "__init__", return_value=None))
             stack.enter_context(patch.object(gui.tk, "Text"))
+            stack.enter_context(patch.object(gui, "SegmentedProgress"))
             for name in widget_names:
                 stack.enter_context(patch.object(gui.ttk, name))
             gui.ExtractorGUI.__init__(window)
@@ -130,11 +132,32 @@ class GUITests(TempCase):
             self.view.events.put(event)
         with patch.object(gui.messagebox, "showinfo") as info, patch.object(gui.messagebox, "showerror") as error, patch.object(gui, "open_folder", side_effect=OSError("no opener")):
             self.view.poll_events()
-        self.assertEqual(self.view.progress["value"], 100)
+        self.view.progress.update_progress.assert_called_with(0, 1, 1)
         info.assert_called_once()
         error.assert_called_once()
         self.view.after.assert_called_once_with(100, self.view.poll_events)
         self.assertTrue(any("no opener" in call.args[1] for call in self.view.log.insert.call_args_list))
+
+    def test_segmented_progress_and_stopped_state(self):
+        from map_extractor import TileSetProgressMessage
+        self.view.extraction_active = True
+        message = TileSetProgressMessage("downloaded", 1, 3, 0.5, False)
+        self.view.events.put(("progress", message, 5, 10))
+        self.view.events.put(("stopped", "Stopped"))
+        with patch.object(gui.messagebox, "showinfo"):
+            self.view.poll_events()
+        self.view.progress.update_progress.assert_called_once_with(1, 3, 0.5, False)
+        self.view.status_var.set.assert_any_call("Tile set 2/3 · downloaded — 5/10 (50.0%)")
+
+    def test_segments_draw_equal_width_and_completed_colors(self):
+        canvas = SimpleNamespace(count=3, index=1, fraction=0.5, complete=False, delete=Mock(), create_rectangle=Mock(),
+                                 winfo_width=Mock(return_value=306), winfo_height=Mock(return_value=16))
+        gui.SegmentedProgress._draw(canvas)
+        rectangles = canvas.create_rectangle.call_args_list
+        self.assertEqual(len(rectangles), 5)
+        self.assertEqual(rectangles[0].args, (0.0, 0, 100.0, 16))
+        self.assertEqual(rectangles[1].kwargs["fill"], "#26835b")
+        self.assertEqual(rectangles[3].kwargs["fill"], "#2878c8")
 
     def test_tls_log_marks_disabled_verification(self):
         self.view._tls_log(Mock(verify=False, tls_status=Mock(return_value="TLS")))

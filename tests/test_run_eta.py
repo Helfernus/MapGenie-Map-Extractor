@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import map_extractor as m
@@ -48,6 +49,24 @@ class RunETATests(unittest.TestCase):
 
 
 class RunETAIntegrationTests(TempCase):
+    def test_segments_follow_set_downloads_and_reset_for_each_map(self):
+        self.info.tile_sets.append(replace(self.info.tile_sets[0], index=7))
+        client = Mock(verify=True, inspect_map=Mock(return_value=self.info))
+        session = Mock(get=Mock(return_value=response(image_bytes())))
+        messages = []
+        with patch.object(m, "find_highest_downloadable_zoom", return_value=(1, [{"zoom": 1}])), patch.object(
+            m, "_thread_session", return_value=session
+        ), patch.object(m.RequestPacer, "wait"):
+            for _ in range(2):
+                m.process_map(client, self.info.source_url, self.root, 1, True, None,
+                              lambda message, current, total: messages.append(message), run_eta=RunETA(1))
+        self.assertTrue(all(message.tile_set_count == 2 for message in messages))
+        self.assertEqual(messages[0].tile_set_fraction, 0)
+        completed = [message.tile_set_index for message in messages if str(message).startswith("Downloaded ")]
+        self.assertEqual(completed, [0, 1, 0, 1])
+        self.assertTrue(all(message.tile_set_fraction == 1 for message in messages if message.tile_set_complete))
+        self.assertTrue(any(0 < message.tile_set_fraction < 1 for message in messages))
+
     def test_download_and_stitch_report_both_estimates(self):
         client = Mock(verify=True, inspect_map=Mock(return_value=self.info))
         session = Mock(get=Mock(return_value=response(image_bytes())))

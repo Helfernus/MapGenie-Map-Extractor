@@ -176,6 +176,21 @@ class RunProgressMessage(str):
         return value
 
 
+class TileSetProgressMessage(str):
+    """Progress text with the position and download fraction of the current set."""
+
+    def __new__(cls, message: str, index: int, count: int, fraction: float, complete: bool):
+        value = super().__new__(cls, message)
+        for name in ("description", "rate", "tile_set_remaining", "run_remaining"):
+            if hasattr(message, name):
+                setattr(value, name, getattr(message, name))
+        value.tile_set_index = index
+        value.tile_set_count = count
+        value.tile_set_fraction = min(1.0, max(0.0, fraction))
+        value.tile_set_complete = complete
+        return value
+
+
 @dataclass
 class RunSetWork:
     downloads: int
@@ -1571,18 +1586,35 @@ def process_map(
     if run_eta:
         run_eta.plan_map(sets, out, max_zoom, stitch, map_started)
 
+    set_position = 0
+    phase = "preflight"
+    downloaded = False
+
     def report(message: str, current: int, total: int):
         if progress:
-            progress(run_eta.decorate(message) if run_eta else message, current, total)
+            decorated = run_eta.decorate(message) if run_eta else message
+            fraction = 1.0 if downloaded else (current / total if phase == "download" and total else 0.0)
+            progress(TileSetProgressMessage(decorated, set_position, len(sets), fraction, downloaded), current, total)
 
     report_progress = report if progress else None
     stitched: list[Path] = []
-    for ts in sets:
+    for set_position, ts in enumerate(sets):
         if stop_event and stop_event.is_set():
             break
+        phase = "preflight"
+        downloaded = False
         if progress:
             report(f"Downloading {info.map_slug} / tile set {ts.index}", 0, 1)
-        hooks = dict(on_plan=run_eta.plan_download, on_work=lambda n: setattr(run_eta, "worked", n)) if run_eta else {}
+
+        def plan_download(bounds: TileBounds, cached: int):
+            nonlocal phase
+            phase = "download"
+            if run_eta:
+                run_eta.plan_download(bounds, cached)
+
+        hooks = dict(on_plan=plan_download)
+        if run_eta:
+            hooks["on_work"] = lambda n: setattr(run_eta, "worked", n)
         manifest = download_highest_zoom(
             info, ts, out, concurrency, retries, request_delay, report_progress, client.verify, tile_transport, max_zoom,
             stop_event=stop_event, **hooks,
@@ -1598,6 +1630,8 @@ def process_map(
                 f"{manifest['download']['failed']} tile(s) failed for tile set {ts.index}. "
                 f"See the manifest in {out} and retry to resume cached downloads."
             )
+        downloaded = True
+        report(f"Downloaded {info.map_slug} / tile set {ts.index}", 1, 1)
         z = int(manifest["tile_set"]["selected_zoom"])
         if stitch:
             if run_eta:
