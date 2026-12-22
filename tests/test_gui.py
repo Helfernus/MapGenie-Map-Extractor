@@ -134,7 +134,7 @@ class GUITests(TempCase):
         with patch.object(gui.messagebox, "showinfo") as info, patch.object(gui.messagebox, "showerror") as error, patch.object(gui, "open_folder", side_effect=OSError("no opener")):
             self.view.poll_events()
         self.view.progress.update_progress.assert_called_with(0, 1, 1)
-        info.assert_called_once()
+        info.assert_not_called()
         error.assert_called_once()
         self.view.after.assert_called_once_with(100, self.view.poll_events)
         self.assertTrue(any("no opener" in call.args[1] for call in self.view.log.insert.call_args_list))
@@ -145,8 +145,9 @@ class GUITests(TempCase):
         message = TileSetProgressMessage("downloaded", 1, 3, 0.5, False)
         self.view.events.put(("progress", message, 5, 10))
         self.view.events.put(("stopped", "Stopped"))
-        with patch.object(gui.messagebox, "showinfo"):
+        with patch.object(gui.messagebox, "showinfo") as info:
             self.view.poll_events()
+        info.assert_not_called()
         self.view.progress.update_progress.assert_called_once_with(1, 3, 0.5, False)
         self.view.status_var.set.assert_any_call("Tile set 2/3 · downloaded — 5/10 (50.0%)")
 

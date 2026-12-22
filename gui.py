@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from map_extractor import APP_VERSION, MapGenieClient, MapGenieError, RunETA, RunLog, _map_metadata, _tileset_metadata, describe_map_with_availability, format_elapsed, open_folder, process_map
 
-DEFAULT_URL = "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city"
+DEFAULT_URL = "https://mapgenie.io/grand-theft-auto-6/maps/leonida"
 
 
 def format_run_clock(seconds: float) -> str:
@@ -76,8 +76,8 @@ class ExtractorGUI(tk.Tk):
         self.all_maps_var = self._var(tk.BooleanVar, False)
         self.stitch_var = self._var(tk.BooleanVar, True)
         self.open_output_var = self._var(tk.BooleanVar, True)
-        self.concurrency_var = self._var(tk.IntVar, 4)
-        self.request_delay_var = self._var(tk.DoubleVar, 0.12)
+        self.concurrency_var = self._var(tk.IntVar, 54)
+        self.request_delay_var = self._var(tk.DoubleVar, 0.009)
         self.retries_var = self._var(tk.IntVar, 5)
         self.transport_var = self._var(tk.StringVar, "auto")
         self.zoom_var = self._var(tk.StringVar, "auto")
@@ -442,7 +442,6 @@ class ExtractorGUI(tk.Tk):
                     self.stop_event = None
                     if len(event) > 2 and event[2]:
                         self._open_folders(event[2] if isinstance(event[2], list) else [event[2]])
-                    messagebox.showinfo("Map extractor", event[1])
                 elif kind == "error":
                     self._fail(RuntimeError(event[1]))
         except queue.Empty:
