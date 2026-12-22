@@ -7,7 +7,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from map_extractor import APP_VERSION, MapGenieClient, MapGenieError, RunLog, _map_metadata, _tileset_metadata, describe_map_with_availability, format_elapsed, open_folder, process_map
+from map_extractor import APP_VERSION, MapGenieClient, MapGenieError, RunETA, RunLog, _map_metadata, _tileset_metadata, describe_map_with_availability, format_elapsed, open_folder, process_map
 
 DEFAULT_URL = "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city"
 
@@ -45,6 +45,7 @@ class ExtractorGUI(tk.Tk):
         self.status_var = self._var(tk.StringVar, "Ready")
         self.rate_var = self._var(tk.StringVar, "—")
         self.remaining_var = self._var(tk.StringVar, "—")
+        self.tile_remaining_var = self._var(tk.StringVar, "—")
 
         ttk.Label(frame, text="Map page URL").grid(row=0, column=0, sticky="w", pady=(0, 6))
         ttk.Entry(frame, textvariable=self.url_var).grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 6))
@@ -111,10 +112,12 @@ class ExtractorGUI(tk.Tk):
         metrics.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(0, 10))
         metrics.columnconfigure(0, weight=1)
         metrics.columnconfigure(1, weight=2)
+        metrics.columnconfigure(2, weight=2)
         for column, title, variable in ((0, "Processing speed", self.rate_var),
-                                        (1, "Estimated time remaining", self.remaining_var)):
+                                        (1, "Tile set remaining", self.tile_remaining_var),
+                                        (2, "Estimated run time remaining", self.remaining_var)):
             card = ttk.Frame(metrics, padding=(12, 8), relief="groove", borderwidth=1)
-            card.grid(row=0, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
+            card.grid(row=0, column=column, sticky="nsew", padx=(0, 8) if column < 2 else 0)
             ttk.Label(card, text=title).pack(anchor="w")
             ttk.Label(card, textvariable=variable, font=("TkDefaultFont", 11, "bold")).pack(anchor="w", pady=(3, 0))
         self.log = tk.Text(frame, wrap="word")
@@ -213,6 +216,7 @@ class ExtractorGUI(tk.Tk):
         self.status_var.set("Error")
         self.rate_var.set("—")
         self.remaining_var.set("—")
+        self.tile_remaining_var.set("—")
         self.append("ERROR: " + str(exc))
         messagebox.showerror("Map extractor", str(exc))
 
@@ -225,6 +229,7 @@ class ExtractorGUI(tk.Tk):
         self.status_var.set(status)
         self.rate_var.set("—")
         self.remaining_var.set("—")
+        self.tile_remaining_var.set("—")
         try:
             worker = factory()
         except Exception as exc:
@@ -288,11 +293,12 @@ class ExtractorGUI(tk.Tk):
                     run_log.record("tls", verify=client.verify)
                     urls = self._urls(client, url, all_maps)
                     outputs = []
+                    run_eta = RunETA(len(urls))
                     for i, item in enumerate(urls, 1):
                         self.events.put(("log", f"Processing {item}"))
                         outputs += process_map(
                             client, item, output, concurrency, stitch, None, progress,
-                            retries, delay, transport, zoom, stop_event=stop_event, run_log=run_log,
+                            retries, delay, transport, zoom, stop_event=stop_event, run_log=run_log, run_eta=run_eta,
                         )
                         if stop_event and stop_event.is_set():
                             run_log.status = "stopped"
@@ -326,7 +332,8 @@ class ExtractorGUI(tk.Tk):
                     self.progress["value"] = pct
                     description = getattr(message, "description", message)
                     self.rate_var.set(getattr(message, "rate", "—"))
-                    self.remaining_var.set(getattr(message, "remaining", "—"))
+                    self.remaining_var.set(getattr(message, "run_remaining", "—"))
+                    self.tile_remaining_var.set(getattr(message, "tile_set_remaining", "—"))
                     self.status_var.set(f"{description} — {current}/{total} ({pct:.1f}%)" if total else description)
                 elif kind == "locations":
                     self.asset_dirs, self.run_log_dir = event[1:]
@@ -339,6 +346,7 @@ class ExtractorGUI(tk.Tk):
                 elif kind == "done":
                     self.rate_var.set("—")
                     self.remaining_var.set("—")
+                    self.tile_remaining_var.set("—")
                     self.progress["value"] = 100
                     self.status_var.set(event[1])
                     self.set_busy(False)

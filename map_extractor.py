@@ -115,7 +115,7 @@ class ProgressMessage(str):
     """String-compatible progress with separate fields for the desktop display."""
 
     def __new__(cls, description: str, rate: str, remaining: str):
-        value = super().__new__(cls, f"{description} | {rate} | Remaining time: {remaining}")
+        value = super().__new__(cls, f"{description} | {rate} | Phase remaining: {remaining}")
         value.description = description
         value.rate = rate
         value.remaining = remaining
@@ -163,8 +163,125 @@ class ProgressETA:
         self.callback(message, current, total)
 
 
+class RunProgressMessage(str):
+    def __new__(cls, message: str, tile_set_remaining: str, run_remaining: str):
+        description = getattr(message, "description", message)
+        rate = getattr(message, "rate", "—")
+        speed = f" | {rate}" if rate != "—" else ""
+        value = super().__new__(cls, f"{description}{speed} | Tile set remaining: {tile_set_remaining} | Run remaining: {run_remaining}")
+        value.description = description
+        value.rate = rate
+        value.tile_set_remaining = tile_set_remaining
+        value.run_remaining = run_remaining
+        return value
+
+
+@dataclass
+class RunSetWork:
+    downloads: int
+    tiles: int
+
+
+class RunETA:
+    """Estimate the remaining run from known sets and observed phase throughput."""
+
+    def __init__(self, maps: int, clock: Callable[[], float] = time.monotonic):
+        self.maps = maps
+        self.clock = clock
+        self.completed_maps: list[float] = []
+        self.sets: list[RunSetWork] = []
+        self.index = 0
+        self.stitch = True
+        self.map_started = clock()
+        self.phase: str | None = None
+        self.phase_started = 0.0
+        self.worked = 0
+        self.history = {"download": [0.0, 0], "stitch": [0.0, 0]}
+
+    def plan_map(self, sets: list[TileSetInfo], out: Path, max_zoom: int | None, stitch: bool,
+                 started: float | None = None) -> None:
+        self.map_started = self.clock() if started is None else started
+        self.index = 0
+        self.stitch = stitch
+        self.phase = None
+        self.sets = []
+        for ts in sets:
+            zoom = max(ts.min_zoom, min(ts.max_zoom, max_zoom) if max_zoom is not None else ts.max_zoom)
+            bounds = ts.bounds_for(zoom)
+            folder = out / "tiles" / f"tileset_{ts.index}" / str(zoom)
+            cached = count_cached_tiles(folder, bounds, ts.extension.lower().lstrip(".") or "png")
+            self.sets.append(RunSetWork(bounds.count - cached, bounds.count))
+
+    def start_phase(self, phase: str) -> None:
+        self.phase = phase
+        self.phase_started = self.clock()
+        self.worked = 0
+
+    def plan_download(self, bounds: TileBounds, cached: int) -> None:
+        self.sets[self.index] = RunSetWork(bounds.count - cached, bounds.count)
+        self.start_phase("download")
+
+    def finish_phase(self) -> None:
+        if self.phase and self.worked:
+            elapsed = max(0.0, self.clock() - self.phase_started)
+            history = self.history[self.phase]
+            history[0] += elapsed
+            history[1] += self.worked
+        self.phase = None
+        self.worked = 0
+
+    def rate(self, phase: str) -> float | None:
+        seconds, units = self.history[phase]
+        if self.phase == phase:
+            elapsed = self.clock() - self.phase_started
+            if elapsed >= 1 and self.worked >= 2:
+                seconds += elapsed
+                units += self.worked
+        if seconds > 0 and units:
+            return units / seconds
+        return 100.0 if phase == "stitch" else None
+
+    def set_seconds(self, work: RunSetWork, active: bool) -> float | None:
+        download = work.downloads
+        tiles = work.tiles if self.stitch else 0
+        if active and self.phase == "download":
+            download = max(0, download - self.worked)
+        if active and self.phase == "stitch":
+            download = 0
+            tiles = max(0, tiles - self.worked)
+        download_rate, stitch_rate = self.rate("download"), self.rate("stitch")
+        if download and not download_rate:
+            return None
+        return (download / download_rate if download and download_rate else 0) + (tiles / stitch_rate if tiles and stitch_rate else 0)
+
+    def remaining(self) -> tuple[str, str]:
+        if self.index >= len(self.sets):
+            return format_remaining(0), format_remaining(0)
+        current = self.set_seconds(self.sets[self.index], True)
+        if current is None:
+            return "Estimating…", "Estimating…"
+        future = [self.set_seconds(work, False) for work in self.sets[self.index + 1:]]
+        if any(value is None for value in future):
+            return format_remaining(current), "Estimating…"
+        # Allow a small amount of time for each future set's preflight.
+        map_left = current + sum(value for value in future if value is not None) + len(future)
+        elapsed_map = self.clock() - self.map_started
+        observed = self.completed_maps + [elapsed_map + map_left]
+        unknown_maps = max(0, self.maps - len(observed))
+        run_left = map_left + unknown_maps * (sum(observed) / len(observed))
+        return format_remaining(current), format_remaining(run_left)
+
+    def decorate(self, message: str) -> str:
+        return RunProgressMessage(message, *self.remaining())
+
+    def finish_map(self) -> None:
+        self.completed_maps.append(max(0.0, self.clock() - self.map_started))
+
+
 def count_cached_tiles(tile_dir: Path, bounds: TileBounds, ext: str) -> int:
     """Count usable cached files before estimating network work."""
+    if not tile_dir.is_dir():
+        return 0
     count = 0
     for x in range(bounds.x_min, bounds.x_max + 1):
         try:
@@ -1168,6 +1285,8 @@ def download_highest_zoom(
     transport: str = "auto",
     max_zoom: int | None = None,
     stop_event: threading.Event | None = None,
+    on_plan: Callable[[TileBounds, int], None] | None = None,
+    on_work: Callable[[int], None] | None = None,
 ) -> dict:
     transport = _resolve_tile_transport(map_info.source_url, transport)
     z, preflight = find_highest_downloadable_zoom(map_info, tile_set, verify, transport, progress=progress, max_zoom=max_zoom)
@@ -1176,7 +1295,9 @@ def download_highest_zoom(
     tile_dir = output_dir / "tiles" / f"tileset_{tile_set.index}" / str(z)
     tile_dir.mkdir(parents=True, exist_ok=True)
     total = bounds.count
-    cached_count = count_cached_tiles(tile_dir, bounds, ext) if progress else 0
+    cached_count = count_cached_tiles(tile_dir, bounds, ext) if progress or on_plan else 0
+    if on_plan:
+        on_plan(bounds, cached_count)
     tile_progress = ProgressETA(progress, "tiles", defer_start=True) if progress else None
     worked = 0
     stats = {"downloaded": 0, "cached": 0, "missing": 0, "failed": 0, "rate_limited": 0, "total": total}
@@ -1270,6 +1391,8 @@ def download_highest_zoom(
                     suffix = f" ({x},{y})" + (f" failed: {detail}" if status == "failed" and detail else "")
                     if status not in ("cached", "stopped"):
                         worked += 1
+                        if on_work:
+                            on_work(worked)
                     tile_progress.record(status + suffix, current, total, worked, max(worked, total - cached_count))
                 if not stop_event or not stop_event.is_set():
                     try:
@@ -1429,7 +1552,9 @@ def process_map(
     max_zoom: int | None = None,
     stop_event: threading.Event | None = None,
     run_log: RunLog | None = None,
+    run_eta: RunETA | None = None,
 ) -> list[Path]:
+    map_started = run_eta.clock() if run_eta else None
     if run_log:
         run_log.record("map_started", url=url)
     info = client.inspect_map(url)
@@ -1443,16 +1568,27 @@ def process_map(
     sets = info.tile_sets if selected_tileset is None else [ts for ts in info.tile_sets if ts.index == selected_tileset]
     if not sets:
         raise MapGenieError(f"Tile set index {selected_tileset} was not found")
+    if run_eta:
+        run_eta.plan_map(sets, out, max_zoom, stitch, map_started)
+
+    def report(message: str, current: int, total: int):
+        if progress:
+            progress(run_eta.decorate(message) if run_eta else message, current, total)
+
+    report_progress = report if progress else None
     stitched: list[Path] = []
     for ts in sets:
         if stop_event and stop_event.is_set():
             break
         if progress:
-            progress(f"Downloading {info.map_slug} / tile set {ts.index}", 0, 1)
+            report(f"Downloading {info.map_slug} / tile set {ts.index}", 0, 1)
+        hooks = dict(on_plan=run_eta.plan_download, on_work=lambda n: setattr(run_eta, "worked", n)) if run_eta else {}
         manifest = download_highest_zoom(
-            info, ts, out, concurrency, retries, request_delay, progress, client.verify, tile_transport, max_zoom,
-            stop_event=stop_event,
+            info, ts, out, concurrency, retries, request_delay, report_progress, client.verify, tile_transport, max_zoom,
+            stop_event=stop_event, **hooks,
         )
+        if run_eta:
+            run_eta.finish_phase()
         if run_log:
             run_log.record("download", manifest=manifest, output=out)
         if manifest["download"].get("stopped"):
@@ -1464,12 +1600,26 @@ def process_map(
             )
         z = int(manifest["tile_set"]["selected_zoom"])
         if stitch:
+            if run_eta:
+                run_eta.start_phase("stitch")
             if progress:
-                progress(f"Stitching {info.map_slug} / tile set {ts.index}", 0, 1)
-            stitch_progress = ProgressETA(progress, "rows") if progress else None
+                report(f"Stitching {info.map_slug} / tile set {ts.index}", 0, 1)
+
+            def stitch_report(message: str, current: int, total: int):
+                if run_eta and total:
+                    run_eta.worked = current * (run_eta.sets[run_eta.index].tiles // total)
+                report(message, current, total)
+
+            stitch_progress = ProgressETA(stitch_report, "rows") if progress else None
             stitched.append(stitch_to_png(info, ts, out, progress=stitch_progress, zoom=z))
+            if run_eta:
+                run_eta.finish_phase()
             if run_log:
                 run_log.record("stitched", path=stitched[-1])
+        if run_eta:
+            run_eta.index += 1
+    if run_eta and not (stop_event and stop_event.is_set()):
+        run_eta.finish_map()
     return stitched
 
 
@@ -1567,6 +1717,7 @@ def _execute(args: argparse.Namespace, run_log: RunLog) -> int:
         output = Path(args.output).expanduser().resolve()
         output.mkdir(parents=True, exist_ok=True)
         stitched: list[Path] = []
+        run_eta = RunETA(len(urls))
         for url in urls:
             print(f"\nProcessing {url}")
             stitched += process_map(
@@ -1582,6 +1733,7 @@ def _execute(args: argparse.Namespace, run_log: RunLog) -> int:
                 args.transport,
                 args.zoom,
                 run_log=run_log,
+                run_eta=run_eta,
             )
         if stitched:
             print("\nStitched files:")
