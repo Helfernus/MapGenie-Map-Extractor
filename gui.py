@@ -7,9 +7,50 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from map_extractor import APP_VERSION, MapGenieClient, MapGenieError, RunLog, _map_metadata, _tileset_metadata, describe_map_with_availability, format_elapsed, open_folder, process_map
+from map_extractor import APP_VERSION, MapGenieClient, MapGenieError, RunETA, RunLog, _map_metadata, _tileset_metadata, describe_map_with_availability, format_elapsed, open_folder, process_map
 
 DEFAULT_URL = "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city"
+
+
+def format_run_clock(seconds: float) -> str:
+    hours, rest = divmod(max(0, int(seconds)), 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+class SegmentedProgress(tk.Canvas):
+    """Equal-width download segments, redrawn when the window changes size."""
+
+    def __init__(self, parent):
+        super().__init__(parent, height=16, highlightthickness=0, background="#e1e5eb")
+        self.count = 1
+        self.index = 0
+        self.fraction = 0.0
+        self.complete = False
+        self.bind("<Configure>", lambda event: self._draw())
+
+    def update_progress(self, index: int, count: int, fraction: float, complete: bool = False):
+        self.count = max(1, count)
+        self.index = min(self.count - 1, max(0, index))
+        self.fraction = min(1.0, max(0.0, fraction))
+        self.complete = complete
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        width, height = self.winfo_width(), self.winfo_height()
+        if width <= 1 or height <= 1:
+            return
+        gap = min(3.0, width / (self.count * 3))
+        segment = (width - gap * (self.count - 1)) / self.count
+        for i in range(self.count):
+            left = i * (segment + gap)
+            right = left + segment
+            self.create_rectangle(left, 0, right, height, fill="#c4ccd6", outline="")
+            amount = 1.0 if i < self.index else self.fraction if i == self.index else 0.0
+            if amount:
+                color = "#26835b" if i < self.index or self.complete else "#2878c8"
+                self.create_rectangle(left, 0, left + segment * amount, height, fill=color, outline="")
 
 
 class ExtractorGUI(tk.Tk):
@@ -21,6 +62,7 @@ class ExtractorGUI(tk.Tk):
         self.events: queue.Queue[tuple] = queue.Queue()
         self.stop_event: threading.Event | None = None
         self.extraction_active = False
+        self.run_started: float | None = None
         self.asset_dirs: list[Path] = []
         self.run_log_dir: Path | None = None
 
@@ -43,8 +85,10 @@ class ExtractorGUI(tk.Tk):
         self.insecure_var = self._var(tk.BooleanVar, False)
         self.tls_var = self._var(tk.StringVar, MapGenieClient.tls_status())
         self.status_var = self._var(tk.StringVar, "Ready")
+        self.elapsed_var = self._var(tk.StringVar, "00:00:00")
         self.rate_var = self._var(tk.StringVar, "—")
         self.remaining_var = self._var(tk.StringVar, "—")
+        self.tile_remaining_var = self._var(tk.StringVar, "—")
 
         ttk.Label(frame, text="Map page URL").grid(row=0, column=0, sticky="w", pady=(0, 6))
         ttk.Entry(frame, textvariable=self.url_var).grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 6))
@@ -99,22 +143,33 @@ class ExtractorGUI(tk.Tk):
         self.analyze_button = ttk.Button(buttons, text="Analyze", command=self.analyze)
         self.run_button = ttk.Button(buttons, text="Download + Stitch", command=self.run_extraction)
         self.stop_button = ttk.Button(buttons, text="Stop", command=self.stop_extraction, state="disabled")
+        self.reset_button = ttk.Button(buttons, text="Clear / Reset", command=self.reset_run)
         self.analyze_button.pack(side="left")
         self.run_button.pack(side="left", padx=(8, 0))
         self.stop_button.pack(side="left", padx=(8, 0))
+        self.reset_button.pack(side="left", padx=(8, 0))
         ttk.Checkbutton(buttons, text="Open folder when done", variable=self.open_output_var).pack(side="left", padx=12)
 
-        self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
+        self.progress = SegmentedProgress(frame)
         self.progress.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(0, 6))
-        ttk.Label(frame, textvariable=self.status_var).grid(row=10, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        status_row = ttk.Frame(frame)
+        status_row.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        status_row.columnconfigure(0, weight=1)
+        status_label = ttk.Label(status_row, textvariable=self.status_var, width=1)
+        status_label.grid(row=0, column=0, sticky="ew")
+        status_label.bind("<Configure>", lambda event: status_label.configure(wraplength=max(100, event.width)))
+        ttk.Label(status_row, text="Elapsed Time").grid(row=0, column=1, sticky="e", padx=(12, 6))
+        ttk.Label(status_row, textvariable=self.elapsed_var, font=("TkDefaultFont", 10, "bold")).grid(row=0, column=2, sticky="e")
         metrics = ttk.Frame(frame)
         metrics.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(0, 10))
         metrics.columnconfigure(0, weight=1)
         metrics.columnconfigure(1, weight=2)
+        metrics.columnconfigure(2, weight=2)
         for column, title, variable in ((0, "Processing speed", self.rate_var),
-                                        (1, "Estimated time remaining", self.remaining_var)):
+                                        (1, "Tile set remaining", self.tile_remaining_var),
+                                        (2, "Estimated run time remaining", self.remaining_var)):
             card = ttk.Frame(metrics, padding=(12, 8), relief="groove", borderwidth=1)
-            card.grid(row=0, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
+            card.grid(row=0, column=column, sticky="nsew", padx=(0, 8) if column < 2 else 0)
             ttk.Label(card, text=title).pack(anchor="w")
             ttk.Label(card, textvariable=variable, font=("TkDefaultFont", 11, "bold")).pack(anchor="w", pady=(3, 0))
         self.log = tk.Text(frame, wrap="word")
@@ -198,8 +253,29 @@ class ExtractorGUI(tk.Tk):
         state = "disabled" if busy else "normal"
         self.analyze_button.configure(state=state)
         self.run_button.configure(state=state)
+        self.reset_button.configure(state=state)
         if stop_button := getattr(self, "stop_button", None):
             stop_button.configure(state="normal" if busy and self.extraction_active else "disabled")
+
+    def _update_elapsed(self):
+        if self.run_started is not None:
+            self.elapsed_var.set(format_run_clock(time.monotonic() - self.run_started))
+
+    def _finish_elapsed(self):
+        self._update_elapsed()
+        self.run_started = None
+
+    def reset_run(self):
+        if self.run_started is not None:
+            return
+        self._hide_completion_buttons()
+        self.log.delete("1.0", "end")
+        self.status_var.set("Ready")
+        self.elapsed_var.set("00:00:00")
+        self.rate_var.set("—")
+        self.remaining_var.set("—")
+        self.tile_remaining_var.set("—")
+        self.progress.update_progress(0, 1, 0)
 
     def stop_extraction(self):
         if self.stop_event and self.extraction_active:
@@ -209,10 +285,14 @@ class ExtractorGUI(tk.Tk):
             self.append("Stop requested. Completed tiles will be kept for the next run.")
 
     def _fail(self, exc: Exception):
+        self._finish_elapsed()
+        self.extraction_active = False
+        self.stop_event = None
         self.set_busy(False)
         self.status_var.set("Error")
         self.rate_var.set("—")
         self.remaining_var.set("—")
+        self.tile_remaining_var.set("—")
         self.append("ERROR: " + str(exc))
         messagebox.showerror("Map extractor", str(exc))
 
@@ -220,11 +300,15 @@ class ExtractorGUI(tk.Tk):
         self._hide_completion_buttons()
         self.extraction_active = stoppable
         self.stop_event = threading.Event() if stoppable else None
+        self.run_started = time.monotonic()
+        self.elapsed_var.set("00:00:00")
         self.set_busy(True)
         self.log.delete("1.0", "end")
         self.status_var.set(status)
         self.rate_var.set("—")
         self.remaining_var.set("—")
+        self.tile_remaining_var.set("—")
+        self.progress.update_progress(0, 1, 0)
         try:
             worker = factory()
         except Exception as exc:
@@ -288,11 +372,12 @@ class ExtractorGUI(tk.Tk):
                     run_log.record("tls", verify=client.verify)
                     urls = self._urls(client, url, all_maps)
                     outputs = []
+                    run_eta = RunETA(len(urls))
                     for i, item in enumerate(urls, 1):
                         self.events.put(("log", f"Processing {item}"))
                         outputs += process_map(
                             client, item, output, concurrency, stitch, None, progress,
-                            retries, delay, transport, zoom, stop_event=stop_event, run_log=run_log,
+                            retries, delay, transport, zoom, stop_event=stop_event, run_log=run_log, run_eta=run_eta,
                         )
                         if stop_event and stop_event.is_set():
                             run_log.status = "stopped"
@@ -305,7 +390,7 @@ class ExtractorGUI(tk.Tk):
                 elapsed = format_elapsed(time.perf_counter() - started)
                 self.events.put(("locations", run_log.asset_dirs, run_log.path))
                 if stop_event and stop_event.is_set():
-                    self.events.put(("done", f"Download stopped — {elapsed}. Completed tiles were saved; run again with the same settings to resume."))
+                    self.events.put(("stopped", f"Download stopped — {elapsed}. Completed tiles were saved; run again with the same settings to resume."))
                 else:
                     self.events.put(("done", f"Extraction complete — {elapsed}", run_log.asset_dirs if open_output else None))
 
@@ -323,11 +408,19 @@ class ExtractorGUI(tk.Tk):
                 elif kind == "progress":
                     _, message, current, total = event
                     pct = current * 100 / total if total else 0
-                    self.progress["value"] = pct
+                    if hasattr(message, "tile_set_count"):
+                        self.progress.update_progress(message.tile_set_index, message.tile_set_count,
+                                                      message.tile_set_fraction, message.tile_set_complete)
+                    else:
+                        self.progress.update_progress(0, 1, pct / 100)
                     description = getattr(message, "description", message)
                     self.rate_var.set(getattr(message, "rate", "—"))
-                    self.remaining_var.set(getattr(message, "remaining", "—"))
-                    self.status_var.set(f"{description} — {current}/{total} ({pct:.1f}%)" if total else description)
+                    self.remaining_var.set(getattr(message, "run_remaining", "—"))
+                    self.tile_remaining_var.set(getattr(message, "tile_set_remaining", "—"))
+                    status = f"{description} — {current}/{total} ({pct:.1f}%)" if total else description
+                    if hasattr(message, "tile_set_count"):
+                        status = f"Tile set {message.tile_set_index + 1}/{message.tile_set_count} · {status}"
+                    self.status_var.set(status)
                 elif kind == "locations":
                     self.asset_dirs, self.run_log_dir = event[1:]
                     if self.asset_dirs:
@@ -336,10 +429,13 @@ class ExtractorGUI(tk.Tk):
                     else:
                         self.assets_button.pack_forget()
                     self.completion_buttons.grid()
-                elif kind == "done":
+                elif kind in ("done", "stopped"):
+                    self._finish_elapsed()
                     self.rate_var.set("—")
                     self.remaining_var.set("—")
-                    self.progress["value"] = 100
+                    self.tile_remaining_var.set("—")
+                    if kind == "done" and not self.extraction_active:
+                        self.progress.update_progress(0, 1, 1)
                     self.status_var.set(event[1])
                     self.set_busy(False)
                     self.extraction_active = False
@@ -351,6 +447,7 @@ class ExtractorGUI(tk.Tk):
                     self._fail(RuntimeError(event[1]))
         except queue.Empty:
             pass
+        self._update_elapsed()
         self.after(100, self.poll_events)
 
 
