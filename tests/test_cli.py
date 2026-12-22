@@ -56,12 +56,16 @@ class CLITests(TempCase):
             self.assertEqual(self.invoke("--inspect", "--ca-bundle", str(self.root / "missing")), 2)
 
     def test_extraction_passes_options_and_opens_output(self):
-        with patch.object(m, "process_map", return_value=[self.root / "map.png"]) as process, patch.object(m, "open_folder") as open_folder:
+        title = self.root / "game" / "world"
+        def extract(*args, **kwargs):
+            kwargs["run_log"].record("map", output=title)
+            return [title / "map.png"]
+        with patch.object(m, "process_map", side_effect=extract) as process, patch.object(m, "open_folder") as open_folder:
             self.assertEqual(self.invoke("--output", str(self.root), "--no-stitch", "--tileset", "0", "--concurrency", "0", "--retries", "0", "--request-delay", "-1", "--open-output"), 0)
         args = process.call_args.args
         self.assertEqual(args[3:6], (1, False, 0))
         self.assertEqual(args[7:10], (1, 0.0, "auto"))
-        open_folder.assert_called_once_with(self.root.resolve())
+        open_folder.assert_called_once_with(title)
         self.assertIn("Extraction complete", self.stdout.getvalue())
 
     def test_download_failure_returns_error_and_does_not_open_folder(self):
@@ -71,7 +75,10 @@ class CLITests(TempCase):
         self.assertIn("failed tiles", self.stderr.getvalue())
 
     def test_open_folder_failure_is_a_warning_after_success(self):
-        with patch.object(m, "process_map", return_value=[]), patch.object(m, "open_folder", side_effect=OSError("not supported")):
+        def extract(*args, **kwargs):
+            kwargs["run_log"].record("map", output=self.root / "game" / "world")
+            return []
+        with patch.object(m, "process_map", side_effect=extract), patch.object(m, "open_folder", side_effect=OSError("not supported")):
             self.assertEqual(self.invoke("--output", str(self.root), "--open-output"), 0)
         self.assertIn("WARNING", self.stderr.getvalue())
 

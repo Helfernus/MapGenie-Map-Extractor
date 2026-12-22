@@ -13,14 +13,16 @@ def variable(value):
 
 def view():
     widget = SimpleNamespace(
-        events=queue.Queue(), status_var=variable("Ready"), progress={}, after=Mock(),
+        events=queue.Queue(), status_var=variable("Ready"), rate_var=variable("—"),
+        remaining_var=variable("—"), progress={}, after=Mock(),
         log=Mock(), analyze_button=Mock(), run_button=Mock(), stop_button=Mock(),
         zoom_var=variable("auto"), url_var=variable(URL), all_maps_var=variable(False),
         transport_var=variable("auto"), insecure_var=variable(False), ca_var=variable(""),
         out_var=variable("output"), concurrency_var=variable(2), retries_var=variable(3),
         request_delay_var=variable(0.1), stitch_var=variable(True), open_output_var=variable(True),
+        completion_buttons=Mock(), assets_button=Mock(), logs_button=Mock(), asset_dirs=[], run_log_dir=None,
     )
-    for name in ["_common", "_make_client", "_urls", "_tls_log", "append", "set_busy", "_fail", "_launch", "analyze", "run_extraction", "poll_events", "choose_output", "choose_ca"]:
+    for name in ["_common", "_make_client", "_urls", "_tls_log", "append", "set_busy", "_fail", "_launch", "analyze", "run_extraction", "poll_events", "choose_output", "choose_ca", "_open_folders", "open_assets", "open_run_logs", "_hide_completion_buttons"]:
         setattr(widget, name, MethodType(getattr(gui.ExtractorGUI, name), widget))
     return widget
 
@@ -119,7 +121,8 @@ class GUITests(TempCase):
         self.assertEqual(process.call_args.args[7:], (3, 0.1, "requests", 1))
         events = list(self.view.events.queue)
         self.assertEqual(events[-1][0], "done")
-        self.assertEqual(events[-1][2], self.root.resolve())
+        self.assertEqual(events[-1][2], [])
+        self.assertEqual(events[-2][0], "locations")
         self.assertIn(("progress", "downloaded", 1, 1), events)
 
     def test_event_processing_updates_widgets_and_handles_open_failure(self):
@@ -136,3 +139,19 @@ class GUITests(TempCase):
     def test_tls_log_marks_disabled_verification(self):
         self.view._tls_log(Mock(verify=False, tls_status=Mock(return_value="TLS")))
         self.assertIn("DISABLED", self.view.events.get_nowait()[1])
+
+    def test_completion_locations_open_title_folders_and_run_logs(self):
+        titles = [self.root / "game" / "one", self.root / "game" / "two"]
+        logs = self.root / "runs" / "20261219-120000"
+        self.view.completion_buttons.winfo_children.return_value = [self.view.assets_button, Mock()]
+        self.view.events.put(("locations", titles, logs))
+        self.view.poll_events()
+        self.view.completion_buttons.grid.assert_called_once()
+        self.view.assets_button.configure.assert_called_with(text="Open assets folders")
+        with patch.object(gui, "open_folder") as opener:
+            self.view.open_assets()
+            self.view.open_run_logs()
+        self.assertEqual([call.args[0] for call in opener.call_args_list], [*titles, logs])
+        self.view._hide_completion_buttons()
+        self.assertEqual(self.view.asset_dirs, [])
+        self.assertIsNone(self.view.run_log_dir)

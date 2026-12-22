@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import zlib
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -103,6 +104,85 @@ def format_elapsed(seconds: float) -> str:
     minutes, seconds = divmod(max(0, round(seconds)), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+def format_remaining(seconds: float) -> str:
+    hours, rest = divmod(max(0, round(seconds)), 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours:02d} Hours {minutes:02d} Minutes {seconds:02d} Seconds"
+
+
+class ProgressMessage(str):
+    """String-compatible progress with separate fields for the desktop display."""
+
+    def __new__(cls, description: str, rate: str, remaining: str):
+        value = super().__new__(cls, f"{description} | {rate} | Remaining time: {remaining}")
+        value.description = description
+        value.rate = rate
+        value.remaining = remaining
+        return value
+
+
+class ProgressETA:
+    """Estimate from a rolling window of actual work completions."""
+
+    def __init__(self, callback: ProgressCallback, unit: str, clock: Callable[[], float] = time.monotonic,
+                 defer_start: bool = False):
+        self.callback = callback
+        self.unit = unit
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.started: float | None = None
+        self.samples: deque[tuple[float, int]] = deque()
+        self.rate: float | None = None
+        if not defer_start:
+            self.start_work()
+
+    def start_work(self) -> None:
+        with self.lock:
+            if self.started is None:
+                self.started = self.clock()
+                self.samples.append((self.started, 0))
+
+    def __call__(self, message: str, current: int, total: int) -> None:
+        self.record(message, current, total, current, total)
+
+    def record(self, message: str, current: int, total: int, worked: int, work_total: int) -> None:
+        # Called by the progress consumer after workers have completed their jobs.
+        if work_total > 0 and 0 < worked <= work_total and self.started is not None:
+            now = self.clock()
+            if self.samples and worked > self.samples[-1][1]:
+                self.samples.append((now, worked))
+                while len(self.samples) > 2 and self.samples[1][0] <= now - 20:
+                    self.samples.popleft()
+                start, baseline = self.samples[0]
+                if now - start >= 1 and worked - baseline >= 2:
+                    self.rate = (worked - baseline) / (now - start)
+            if self.rate:
+                remaining = format_remaining((work_total - worked) / self.rate)
+                message = ProgressMessage(message, f"{self.rate:.1f} {self.unit}/s", remaining)
+        self.callback(message, current, total)
+
+
+def count_cached_tiles(tile_dir: Path, bounds: TileBounds, ext: str) -> int:
+    """Count usable cached files before estimating network work."""
+    count = 0
+    for x in range(bounds.x_min, bounds.x_max + 1):
+        try:
+            with os.scandir(tile_dir / str(x)) as entries:
+                for entry in entries:
+                    if not entry.name.endswith("." + ext):
+                        continue
+                    stem = entry.name[:-(len(ext) + 1)]
+                    try:
+                        y = int(stem)
+                        if str(y) == stem and bounds.y_min <= y <= bounds.y_max and entry.is_file() and entry.stat().st_size > 0:
+                            count += 1
+                    except (ValueError, OSError):
+                        continue
+        except OSError:
+            continue
+    return count
+
 
 def open_folder(path: Path) -> None:
     path = path.resolve()
@@ -215,6 +295,10 @@ class RunLog:
         with (self.path / "events.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
         self.records.append(entry)
+
+    @property
+    def asset_dirs(self) -> list[Path]:
+        return list(dict.fromkeys(Path(event["output"]) for event in self.records if event["event"] == "map"))
 
     def __exit__(self, exc_type, exc, traceback):
         if exc is not None:
@@ -1092,6 +1176,9 @@ def download_highest_zoom(
     tile_dir = output_dir / "tiles" / f"tileset_{tile_set.index}" / str(z)
     tile_dir.mkdir(parents=True, exist_ok=True)
     total = bounds.count
+    cached_count = count_cached_tiles(tile_dir, bounds, ext) if progress else 0
+    tile_progress = ProgressETA(progress, "tiles", defer_start=True) if progress else None
+    worked = 0
     stats = {"downloaded": 0, "cached": 0, "missing": 0, "failed": 0, "rate_limited": 0, "total": total}
     failures: list[dict] = []
     pacer = RequestPacer(request_delay)
@@ -1108,6 +1195,8 @@ def download_highest_zoom(
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > 0:
             return "cached", x, y, ""
+        if tile_progress:
+            tile_progress.start_work()
         url = make_tile_url(map_info, tile_set, z, x, y)
         session = _thread_session(verify, map_info.source_url, transport)
         last_error = ""
@@ -1177,9 +1266,11 @@ def download_highest_zoom(
                         if status == "failed":
                             failures.append({"x": x, "y": y, "error": detail})
                     current = completed
-                if progress:
+                if tile_progress:
                     suffix = f" ({x},{y})" + (f" failed: {detail}" if status == "failed" and detail else "")
-                    progress(status + suffix, current, total)
+                    if status not in ("cached", "stopped"):
+                        worked += 1
+                    tile_progress.record(status + suffix, current, total, worked, max(worked, total - cached_count))
                 if not stop_event or not stop_event.is_set():
                     try:
                         pending.add(pool.submit(one, next(iterator)))
@@ -1375,7 +1466,8 @@ def process_map(
         if stitch:
             if progress:
                 progress(f"Stitching {info.map_slug} / tile set {ts.index}", 0, 1)
-            stitched.append(stitch_to_png(info, ts, out, progress=progress, zoom=z))
+            stitch_progress = ProgressETA(progress, "rows") if progress else None
+            stitched.append(stitch_to_png(info, ts, out, progress=stitch_progress, zoom=z))
             if run_log:
                 run_log.record("stitched", path=stitched[-1])
     return stitched
@@ -1385,7 +1477,7 @@ def _cli_progress(message: str, current: int, total: int) -> None:
     if not total:
         print(message)
         return
-    print(f"\r[{current * 100 / total:6.2f}%] {message[:110]:110}", end="", flush=True)
+    print(f"\r[{current * 100 / total:6.2f}%] {message:<110}", end="", flush=True)
     if current >= total:
         print()
 
@@ -1395,7 +1487,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"%(prog)s {APP_VERSION}")
     p.add_argument("url", help="Map page URL, e.g. https://mapgenie.io/.../maps/... or https://rdr2map.com/")
     p.add_argument("--output", default="output", help="Output directory (default: output)")
-    p.add_argument("--open-output", action="store_true", help="Open output directory after a successful extraction")
+    p.add_argument("--open-output", action="store_true", help="Open title assets folders after a successful extraction")
     p.add_argument("--all-maps", action="store_true", help="Also process sibling canonical mapgenie.io map pages")
     p.add_argument("--inspect", action="store_true", help="Inspect config and live maximum zoom only")
     p.add_argument("--tileset", type=int, help="Only process one tile-set index")
@@ -1496,10 +1588,11 @@ def _execute(args: argparse.Namespace, run_log: RunLog) -> int:
             print("\n".join(f"  {path}" for path in stitched))
         print(f"\nExtraction complete in {format_elapsed(time.perf_counter() - started)}")
         if args.open_output:
-            try:
-                open_folder(output)
-            except OSError as exc:
-                print(f"WARNING: Could not open output folder: {exc}", file=sys.stderr)
+            for folder in run_log.asset_dirs:
+                try:
+                    open_folder(folder)
+                except OSError as exc:
+                    print(f"WARNING: Could not open assets folder: {exc}", file=sys.stderr)
         return 0
     except (MapGenieError, requests.RequestException, OSError, ValueError) as exc:
         run_log.record("error", error=str(exc), error_type=type(exc).__name__)
